@@ -24,20 +24,20 @@
 Grails 应用(7 或 8),不要借用别的业务仓库。**目标是同时支持 Grails 7 与 Grails 8**
 (现状见下「Grails 7 / 8 支持」)。
 
-调试靶子已经建好、在**仓库外**(别放进来,会进 git 和 vsix):
-`~/Documents/work/dc/dc-grails-vs-target/dbgtarget` —— forge 生成的空白 Grails 7.2.3 rest_api,
-加了一个类级 `@Transactional` 的 service(方法体里含闭包)和一个调它的 controller。
-`GET /example` 触发。起法:`./gradlew bootRun --debug-jvm`(JDWP 5005,suspend=y)。
-要重建:`curl -sL -o app.zip "https://latest.grails.org/create/rest_api/com.example.dbgtarget?javaVersion=JDK_17"`
-—— 注意 forge 已迁到 Apache,`start.grails.org` 只剩跳转页,`javaVersion` 要写 `JDK_17` 不是 `17`。
+调试靶子在**仓库外**(别放进来,会进 git 和 vsix),根目录 `~/Documents/work/dc/dc-grails-vs-target/`。
+**2026-10-25 在这台机器上该目录原本不存在**(`dbgtarget`、`dbgtarget8` 都没有),于是重建了一个:
 
-第二个靶子(Grails 8,同样在**仓库外**):
-`~/Documents/work/dc/dc-grails-vs-target/dbgtarget8` —— 空白 Grails 8.0.0 rest_api,形状同
-`dbgtarget`,另加 service 方法 `nestedMethod`、controller action `nested()` 和 `/nested` 的
-URL mapping。`GET /example`、`GET /nested` 触发。起法同样是 `./gradlew bootRun --debug-jvm`
-(JDWP 5005,suspend=y)。要重建:
-`curl -sL -o app.zip "https://latest.grails.org/create/rest_api/com.example.dbgtarget?javaVersion=JDK_21"`
-—— 这里要写 `JDK_21` 不是 `21`。
+- `dbgtarget8` —— forge 生成的**空白** Grails 8.0.0 rest_api(Gradle 9.8.0),**什么都没加**。
+  起法:`./gradlew bootRun --debug-jvm`(JDWP 5005,suspend=y)。要重建(`javaVersion` 要写 `JDK_21` 不是 `21`;
+  forge 已迁到 Apache,`start.grails.org` 只剩跳转页):
+  `curl -sL -o app.zip "https://latest.grails.org/create/rest_api/com.example.dbgtarget?javaVersion=JDK_21"`
+  —— zip 解出来的目录叫 `dbgtarget`,要改名成 `dbgtarget8`。
+  已在它上面实测:`components`、`dependentComponents`、`model`、`dependencyManagement` 四个任务报 `Selection failed`,`help` 正常。
+- **以前的调试靶子形状现在都不在了**:带类级 `@Transactional` 的 service(方法体含闭包)、调它的 controller
+  (`GET /example`),以及 service 方法 `nestedMethod`、controller action `nested()`、`/nested` 的 URL mapping。
+  下面「Grails 7 / 8 支持」「合并 origin/dev」里的 S1–S10 场景和行号,都是在那些靶子上测的;要复验,先把这些加回 `dbgtarget8`。
+- **没有 Grails 7 靶子**,也没找到让 forge 生成 Grails 7 的办法:`javaVersion=JDK_17` 照样返回 Grails 8.0.0(2026-10-25 实测)。
+  文中记录的 7.2.3(`dbgtarget`)实测数据是此前在别的环境里得到的,这里无法重现。要 Grails 7 靶子得从旧工程拷,或手工把 `grailsVersion` 改成 7.x 并配 Gradle 8。
 
 ## 当前状态(2026-09-06)
 
