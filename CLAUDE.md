@@ -27,15 +27,18 @@ Grails 应用(7 或 8),不要借用别的业务仓库。**目标是同时支持 
 调试靶子在**仓库外**(别放进来,会进 git 和 vsix),根目录 `~/Documents/work/dc/dc-grails-vs-target/`。
 **2026-10-25 在这台机器上该目录原本不存在**(`dbgtarget`、`dbgtarget8` 都没有),于是重建了一个:
 
-- `dbgtarget8` —— forge 生成的**空白** Grails 8.0.0 rest_api(Gradle 9.8.0),**什么都没加**。
+- `dbgtarget8` —— forge 生成的 Grails 8.0.0 rest_api(Gradle 9.8.0),之后补回了调试形状(2026-10-25):
+  `ExampleService`(类级 `@Transactional`;`compute` 在 `each` 闭包里累加,`nestedMethod` 是嵌套闭包)、
+  `ExampleController`(`index` 与 `nested`)、`UrlMappings` 里的 `/nested`。`GET /example` 返回 `{"result":6}`,
+  `GET /nested` 返回 `{"result":10}`(已启动实测,200)。**这是按旧描述重写的,不是原来的文件**:行号、闭包编号、
+  命中次数都和下面「Grails 7 / 8 支持」里记录的不同,不能直接拿那些数字对比。
   起法:`./gradlew bootRun --debug-jvm`(JDWP 5005,suspend=y)。要重建(`javaVersion` 要写 `JDK_21` 不是 `21`;
   forge 已迁到 Apache,`start.grails.org` 只剩跳转页):
   `curl -sL -o app.zip "https://latest.grails.org/create/rest_api/com.example.dbgtarget?javaVersion=JDK_21"`
   —— zip 解出来的目录叫 `dbgtarget`,要改名成 `dbgtarget8`。
   已在它上面实测:`components`、`dependentComponents`、`model`、`dependencyManagement` 四个任务报 `Selection failed`,`help` 正常。
-- **以前的调试靶子形状现在都不在了**:带类级 `@Transactional` 的 service(方法体含闭包)、调它的 controller
-  (`GET /example`),以及 service 方法 `nestedMethod`、controller action `nested()`、`/nested` 的 URL mapping。
-  下面「Grails 7 / 8 支持」「合并 origin/dev」里的 S1–S10 场景和行号,都是在那些靶子上测的;要复验,先把这些加回 `dbgtarget8`。
+- 以前靶子里 `ApplicationController.index` 的 `int a = 300` 之类的行(S1–S10 和真实窗口单步用的)**没有补回**;
+  要复验那些场景,得照 `Grails 7 / 8 支持` 里的描述再改。
 - **没有 Grails 7 靶子**,也没找到让 forge 生成 Grails 7 的办法:`javaVersion=JDK_17` 照样返回 Grails 8.0.0(2026-10-25 实测)。
   文中记录的 7.2.3(`dbgtarget`)实测数据是此前在别的环境里得到的,这里无法重现。要 Grails 7 靶子得从旧工程拷,或手工把 `grailsVersion` 改成 7.x 并配 Gradle 8。
 
