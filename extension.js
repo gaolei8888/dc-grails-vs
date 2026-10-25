@@ -66,6 +66,14 @@ function requireWorkspace(what) {
     vscode.window.showErrorMessage(`No workspace folder found. Open your ${what} first.`);
     return null;
   }
+  // The Grails project, not just the first folder: with several roots or an app
+  // one level down, folders[0] is often not the one that has a wrapper.
+  for (const folder of vscode.workspace.workspaceFolders) {
+    const dir = findGrailsProjectDir(folder.uri.fsPath);
+    if (dir) {
+      return dir;
+    }
+  }
   return vscode.workspace.workspaceFolders[0].uri.fsPath;
 }
 
@@ -1067,6 +1075,12 @@ function runGrailsCommandViaGradle(commandName, promptForArgs = true) {
     return;
   }
 
+  if (taskUnavailable(workspaceFolder, commandName)) {
+    vscode.window.showWarningMessage(
+      `'${commandName}' does not exist in Gradle 9, which this project uses, so it was not run.`);
+    return;
+  }
+
   const argsPromise = promptForArgs
     ? Promise.resolve(vscode.window.showInputBox({
         prompt: `Enter additional arguments for: ${commandName} (optional)`
@@ -1181,23 +1195,24 @@ class GrailsCommandsProvider {
 }
 
 /**
- * Whether a folder looks like a Grails project.
+ * Whether one directory is itself a Grails project.
  *
- * The sidebar view is gated on this, so it does not sit in the activity bar of
- * every unrelated workspace. Generous on purpose: a false negative hides a view
- * the user is looking for, while a false positive costs one icon. grails-app is
- * the give-away, and a Gradle build that names a Grails version counts too, for
- * layouts that do not have it.
+ * grails-app is the give-away. For layouts that do not have it, a Gradle build
+ * has to name Grails the way a real one does (`org.grails` plugin or dependency
+ * coordinates, `grailsVersion`); a bare mention of the word -- a README-style
+ * comment, a project called "grails-notes" -- no longer counts.
  */
-function looksLikeGrailsProject(folder) {
-  if (fs.existsSync(path.join(folder, 'grails-app'))) {
+const GRAILS_BUILD_MARKER = /org\.grails|grailsVersion|grails-gradle-plugin/;
+
+function isGrailsDir(dir) {
+  if (fs.existsSync(path.join(dir, 'grails-app'))) {
     return true;
   }
   for (const file of ['gradle.properties', 'build.gradle', 'build.gradle.kts']) {
-    const candidate = path.join(folder, file);
+    const candidate = path.join(dir, file);
     try {
       if (fs.existsSync(candidate)
-          && /grails/i.test(fs.readFileSync(candidate, 'utf8'))) {
+          && GRAILS_BUILD_MARKER.test(fs.readFileSync(candidate, 'utf8'))) {
         return true;
       }
     } catch (err) {
@@ -1205,6 +1220,66 @@ function looksLikeGrailsProject(folder) {
     }
   }
   return false;
+}
+
+/**
+ * The Grails project in a workspace folder: the folder itself, or else a direct
+ * child (a repo with the app under `backend/`). One level only -- walking further
+ * would stat half of node_modules. Returns the directory, or null.
+ */
+function findGrailsProjectDir(folder) {
+  if (isGrailsDir(folder)) {
+    return folder;
+  }
+  let entries;
+  try {
+    entries = fs.readdirSync(folder, { withFileTypes: true });
+  } catch (err) {
+    return null;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'node_modules') {
+      continue;
+    }
+    const child = path.join(folder, entry.name);
+    if (isGrailsDir(child)) {
+      return child;
+    }
+  }
+  return null;
+}
+
+function looksLikeGrailsProject(folder) {
+  return findGrailsProjectDir(folder) !== null;
+}
+
+/**
+ * Major version of the Gradle the project's wrapper pins, or null if unknown.
+ * Read from gradle-wrapper.properties; nothing is run.
+ */
+function gradleMajorVersion(projectDir) {
+  try {
+    const props = fs.readFileSync(
+      path.join(projectDir, 'gradle', 'wrapper', 'gradle-wrapper.properties'), 'utf8');
+    const match = /distributionUrl=.*gradle-(\d+)\./.exec(props);
+    return match ? Number(match[1]) : null;
+  } catch (err) {
+    return null;
+  }
+}
+
+// Help tasks Gradle 9 dropped (Grails 8 projects use Gradle 9). They stay in the
+// list for Grails 7 projects.
+const REMOVED_IN_GRADLE_9 = new Set([
+  'components', 'dependentComponents', 'model', 'dependencyManagement'
+]);
+
+function taskUnavailable(projectDir, task) {
+  if (!REMOVED_IN_GRADLE_9.has(task)) {
+    return false;
+  }
+  const major = gradleMajorVersion(projectDir);
+  return major !== null && major >= 9;
 }
 
 /**
@@ -1225,6 +1300,9 @@ function refreshGrailsContext() {
   // where the extension went.
   const isGrails = !folders || folders.length === 0 || isGrailsWorkspace;
   vscode.commands.executeCommand('setContext', 'grails:isGrailsProject', isGrails);
+  const projectDirs = (folders || []).map(f => findGrailsProjectDir(f.uri.fsPath)).filter(Boolean);
+  vscode.commands.executeCommand('setContext', 'grails:gradle9',
+    projectDirs.length > 0 && projectDirs.every(dir => (gradleMajorVersion(dir) || 0) >= 9));
   refreshStatusBar();
 }
 
@@ -1949,5 +2027,10 @@ function deactivate() {
 
 module.exports = {
   activate,
-  deactivate
+  deactivate,
+  // exported for test/unit
+  findGrailsProjectDir,
+  looksLikeGrailsProject,
+  gradleMajorVersion,
+  taskUnavailable
 };

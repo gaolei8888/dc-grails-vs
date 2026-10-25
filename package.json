@@ -1166,7 +1166,27 @@
         "command": "gradle.urlMappingsReport",
         "title": "Gradle: urlMappingsReport"
       }
-    ]
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "gradle.components",
+          "when": "!grails:gradle9"
+        },
+        {
+          "command": "gradle.dependentComponents",
+          "when": "!grails:gradle9"
+        },
+        {
+          "command": "gradle.model",
+          "when": "!grails:gradle9"
+        },
+        {
+          "command": "gradle.dependencyManagement",
+          "when": "!grails:gradle9"
+        }
+      ]
+    }
   },
   "scripts": {
     "vscode:prepublish": "npm run build:server",
