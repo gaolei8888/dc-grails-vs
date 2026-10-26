@@ -525,7 +525,7 @@ npm run build:server   # 必须:构建 dist/groovy-dap.jar,否则调试 adapter 
 pnpm test              # Node 单元测试(23 项,含 mock vscode 的兼容别名 8 项;其中 GSP 的 5 项要 VSCODE_BUILTIN_EXTENSIONS=<VS Code>/Contents/Resources/app/extensions)
 pnpm test:editor       # 独立 Grails 靶子 + 隔离 VS Code + Playwright(playwright-core 只在这里用,devDependency,不随 vsix 发布)
 pnpm lint              # 0 error / 10 warning(都是 extension.js 里没用的 `err`)
-(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(44 项);`./gradlew build` 也会跑
+(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(47 项,2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e);`./gradlew build` 也会跑
 ```
 
 装到真实 VSCode 里试(不是 F5 那个 Extension Development Host,两者是两份代码):

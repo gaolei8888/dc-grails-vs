@@ -61,6 +61,37 @@ final class EndToEndChecks {
     };
     private static final int BREAKPOINT_LINE = 15;
 
+    /**
+     * A second target for what Target cannot show: a call to step out of, a caught
+     * exception, and a class that is not loaded when the breakpoints are set.
+     */
+    private static final String[] FLOW = {
+        "public class Flow {",                                                  // 1
+        "    public static void main(String[] args) throws Exception {",        // 2
+        "        System.out.println(\"flow ready\"); System.in.read();",       // 3
+        "        int r = inner(5);",                                            // 4
+        "        try { thrower(); } catch (IllegalStateException e) { r += 1; }", // 5
+        "        Late.touch();",                                                // 6
+        "        System.out.println(\"flow done \" + r);",                     // 7
+        "    }",                                                                // 8
+        "    static int inner(int n) {",                                        // 9
+        "        int a = n * 2;",                                               // 10
+        "        return a + 1;",                                                // 11
+        "    }",                                                                // 12
+        "    static void thrower() {",                                          // 13
+        "        throw new IllegalStateException(\"boom\");",                   // 14
+        "    }",                                                                // 15
+        "}",
+    };
+    private static final String[] LATE = {
+        "public class Late {",                                                  // 1
+        "    static void touch() {",                                            // 2
+        "        int z = 1;",                                                   // 3
+        "        z++;",                                                         // 4
+        "    }",
+        "}",
+    };
+
     private static final Pattern LISTENING =
             Pattern.compile("Listening for transport dt_socket at address: (?:[^:\\s]+:)?(\\d+)");
 
@@ -74,10 +105,14 @@ final class EndToEndChecks {
         final List<String> output = Collections.synchronizedList(new ArrayList<>());
 
         Target(Path dir) throws Exception {
+            this(dir, "Target");
+        }
+
+        Target(Path dir, String mainClass) throws Exception {
             String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
             process = new ProcessBuilder(java,
                     "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0",
-                    "-cp", dir.toString(), "Target")
+                    "-cp", dir.toString(), mainClass)
                     .redirectErrorStream(true).start();
             Thread reader = new Thread(() -> {
                 try (BufferedReader r = new BufferedReader(new InputStreamReader(
@@ -144,8 +179,13 @@ final class EndToEndChecks {
         Path dir = Files.createTempDirectory("groovydap-e2e");
         Path src = dir.resolve("Target.java");
         Files.write(src, String.join("\n", TARGET).getBytes(StandardCharsets.UTF_8));
+        Path flow = dir.resolve("Flow.java");
+        Files.write(flow, String.join("\n", FLOW).getBytes(StandardCharsets.UTF_8));
+        Path late = dir.resolve("Late.java");
+        Files.write(late, String.join("\n", LATE).getBytes(StandardCharsets.UTF_8));
         String javac = Path.of(System.getProperty("java.home"), "bin", "javac").toString();
-        Process p = new ProcessBuilder(javac, "-g", "-d", dir.toString(), src.toString())
+        Process p = new ProcessBuilder(javac, "-g", "-d", dir.toString(),
+                src.toString(), flow.toString(), late.toString())
                 .redirectErrorStream(true).start();
         String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         if (!p.waitFor(60, TimeUnit.SECONDS) || p.exitValue() != 0) {
@@ -241,8 +281,38 @@ final class EndToEndChecks {
             return intOf(sb.get("threadId"));
         }
 
+        /** initialize + attach, up to the point where breakpoints may be set. */
+        void attachOnly(Target target, Path dir, String ready) throws Exception {
+            body(channel.request("initialize", map("adapterID", "groovy")));
+            body(channel.request("attach", map("hostName", "127.0.0.1", "port", target.port,
+                    "sourcePaths", List.of(dir.toString()), "timeout", 15000)));
+            channel.awaitEvent("initialized", 15_000);
+            target.awaitOutput(ready);
+        }
+
+        /** setBreakpoints for one file; returns the per-breakpoint results. */
+        List<Map<String, Object>> breakpointsIn(Path dir, String file, int... lines) throws Exception {
+            List<Map<String, Object>> wanted = new ArrayList<>();
+            for (int line : lines) {
+                wanted.add(map("line", line));
+            }
+            return list(body(channel.request("setBreakpoints", map(
+                    "source", map("path", dir.resolve(file).toString()),
+                    "breakpoints", wanted))), "breakpoints");
+        }
+
+        /** The next stop: its reason, and the thread it stopped. */
+        Map<String, Object> awaitStop(String reason) throws Exception {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> sb = (Map<String, Object>) channel.awaitEvent("stopped", 20_000).get("body");
+            eq(reason, sb.get("reason"), "stop reason");
+            return sb;
+        }
+
         Map<String, Object> topFrame(int threadId) throws Exception {
             Map<String, Object> st = body(channel.request("stackTrace", map("threadId", threadId)));
+            that(!list(st, "stackFrames").isEmpty(), "stackTrace of thread " + threadId
+                    + " is empty (a stop was announced, but the thread has no frames): " + st);
             return list(st, "stackFrames").get(0);
         }
 
@@ -614,6 +684,117 @@ final class EndToEndChecks {
                         that(printed.contains("x=40\n"), "logpoint output: " + printed);
                         body(s.channel.request("disconnect", null));
                         s.joinCleanly();
+                    } finally {
+                        s.channel.closeClient();
+                    }
+                }
+            });
+
+            test("e2e: stepOut leaves the called method and stops in its caller", () -> {
+                try (Target target = new Target(dir, "Flow")) {
+                    Session s = new Session();
+                    try {
+                        s.attachOnly(target, dir, "flow ready");
+                        s.breakpointsIn(dir, "Flow.java", 10);
+                        body(s.channel.request("configurationDone", null));
+                        target.release();
+                        int threadId = intOf(s.awaitStop("breakpoint").get("threadId"));
+                        Map<String, Object> inner;
+                        try { inner = s.topFrame(threadId); } catch (AssertionError e) { throw new AssertionError("AT BREAKPOINT: " + e.getMessage()); }
+                        eq("Flow.inner", inner.get("name"), "stopped in inner");
+                        eq(10, intOf(inner.get("line")), "inner line");
+
+                        int mark = s.channel.mark();
+                        body(s.channel.request("stepOut", map("threadId", threadId)));
+                        s.awaitStop("step");
+                        eq(java.util.Arrays.asList("response:stepOut", "event:continued", "event:stopped"),
+                                s.channel.since(mark), "message order around stepOut");
+                        assertAllThreadsContinued(s, threadId);
+                        Map<String, Object> caller;
+                        try { caller = s.topFrame(threadId); } catch (AssertionError e) { throw new AssertionError("AFTER STEPOUT, msgs=" + s.channel.since(mark) + ": " + e.getMessage()); }
+                        eq("Flow.main", caller.get("name"), "stepOut lands in the caller");
+                        that(intOf(caller.get("line")) >= 4 && intOf(caller.get("line")) <= 5,
+                                "caller line after stepOut: " + caller.get("line"));
+
+                        body(s.channel.request("continue", map("threadId", threadId)));
+                        s.channel.awaitEvent("terminated", 20_000);
+                        body(s.channel.request("disconnect", null));
+                        s.joinCleanly();
+                        that(target.output.contains("flow done 12"), "target output: " + target.output);
+                    } finally {
+                        s.channel.closeClient();
+                    }
+                }
+            });
+
+            test("e2e: a caught-exception breakpoint stops at the throw site and exceptionInfo says what", () -> {
+                try (Target target = new Target(dir, "Flow")) {
+                    Session s = new Session();
+                    try {
+                        s.attachOnly(target, dir, "flow ready");
+                        body(s.channel.request("setExceptionBreakpoints", map("filters", List.of("caught"))));
+                        body(s.channel.request("configurationDone", null));
+                        target.release();
+                        Map<String, Object> stop = s.awaitStop("exception");
+                        int threadId = intOf(stop.get("threadId"));
+                        eq("java.lang.IllegalStateException", stop.get("description"), "exception type");
+                        Map<String, Object> top = s.topFrame(threadId);
+                        eq("Flow.thrower", top.get("name"), "stopped at the throw site");
+                        eq(14, intOf(top.get("line")), "throw line");
+
+                        Map<String, Object> info = body(s.channel.request("exceptionInfo",
+                                map("threadId", threadId)));
+                        eq("java.lang.IllegalStateException", info.get("exceptionId"), "exceptionId");
+                        eq("boom", info.get("description"), "message, read as a field");
+                        eq("always", info.get("breakMode"), "caught by the target, so not unhandled");
+
+                        body(s.channel.request("continue", map("threadId", threadId)));
+                        s.channel.awaitEvent("terminated", 20_000);
+                        body(s.channel.request("disconnect", null));
+                        s.joinCleanly();
+                        that(target.output.contains("flow done 12"), "target output: " + target.output);
+                    } finally {
+                        s.channel.closeClient();
+                    }
+                }
+                // Only "uncaught" is on, and the target catches it: no stop.
+                try (Target target = new Target(dir, "Flow")) {
+                    Session s = new Session();
+                    try {
+                        s.attachOnly(target, dir, "flow ready");
+                        body(s.channel.request("setExceptionBreakpoints", map("filters", List.of("uncaught"))));
+                        body(s.channel.request("configurationDone", null));
+                        target.release();
+                        s.channel.awaitEvent("terminated", 20_000);
+                        eq(null, s.channel.lastEvent("stopped"), "a caught exception must not stop");
+                        body(s.channel.request("disconnect", null));
+                        s.joinCleanly();
+                    } finally {
+                        s.channel.closeClient();
+                    }
+                }
+            });
+
+            test("e2e: a breakpoint in a class loaded after it was set binds on class prepare", () -> {
+                try (Target target = new Target(dir, "Flow")) {
+                    Session s = new Session();
+                    try {
+                        s.attachOnly(target, dir, "flow ready");
+                        // Late is not loaded yet: nothing can have bound this one.
+                        s.breakpointsIn(dir, "Late.java", 4);
+                        body(s.channel.request("configurationDone", null));
+                        target.release();
+                        int threadId = intOf(s.awaitStop("breakpoint").get("threadId"));
+                        Map<String, Object> top = s.topFrame(threadId);
+                        eq("Late.touch", top.get("name"), "stopped in the late class");
+                        eq(4, intOf(top.get("line")), "late line");
+                        eq("1", named(s.locals(top), "z").get("value"), "z, read in the late frame");
+
+                        body(s.channel.request("continue", map("threadId", threadId)));
+                        s.channel.awaitEvent("terminated", 20_000);
+                        body(s.channel.request("disconnect", null));
+                        s.joinCleanly();
+                        that(target.output.contains("flow done 12"), "target output: " + target.output);
                     } finally {
                         s.channel.closeClient();
                     }
