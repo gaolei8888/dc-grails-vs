@@ -35,8 +35,8 @@ import com.sun.jdi.request.StepRequest;
 import org.groovydap.dap.DapChannel;
 import org.groovydap.dap.DapTransport;
 import org.groovydap.jdi.BreakpointBinder;
-import org.groovydap.jdi.Condition;
 import org.groovydap.jdi.DataPoints;
+import org.groovydap.jdi.Expression;
 import org.groovydap.jdi.GrailsWebScope;
 import org.groovydap.jdi.GspSource;
 import org.groovydap.jdi.PathEvaluator;
@@ -224,13 +224,12 @@ public final class DebugSession {
         Map<String, Object> capabilities = new LinkedHashMap<>();
         capabilities.put("supportsConfigurationDoneRequest", Boolean.TRUE);
         capabilities.put("supportsTerminateRequest", Boolean.TRUE);
-        // Not yet: conditional breakpoints need Groovy expressions compiled and
-        // evaluated inside the target VM, which is the T2 work item.
-        // Comparisons, which is what conditions nearly always are. Anything else
-        // is reported on the breakpoint rather than silently ignored; see Condition.
+        // Answered by reading the frame (see Expression): arithmetic, comparisons,
+        // && || ! and the size-like calls. What would need code run in the target
+        // is reported on the breakpoint rather than silently ignored.
         capabilities.put("supportsConditionalBreakpoints", Boolean.TRUE);
-        // These two need no expression compiler either: a hit count is arithmetic,
-        // and a log message is the path reading that already answers hovers.
+        // A hit count is arithmetic, and a log message's {expressions} are read the
+        // same way a condition is.
         capabilities.put("supportsHitConditionalBreakpoints", Boolean.TRUE);
         capabilities.put("supportsLogPoints", Boolean.TRUE);
         capabilities.put("supportsEvaluateForHovers", Boolean.TRUE);
@@ -664,8 +663,8 @@ public final class DebugSession {
         }
         try {
             StackFrame frame = thread.frame(frameIndex);
-            Value value = PathEvaluator.evaluate(String.valueOf(args.get("expression")),
-                    frame, GrailsWebScope.find(vm, thread));
+            Object value = Expression.parse(String.valueOf(args.get("expression")))
+                    .evaluate(frame, GrailsWebScope.find(vm, thread));
             transport.sendResponse(request, variables.describeResult(value));
         } catch (PathEvaluator.Unsupported e) {
             transport.sendError(request, e.getMessage());
@@ -1137,7 +1136,7 @@ public final class DebugSession {
      * than as a condition the user should rewrite. The reason is printed so it can
      * be rewritten.
      */
-    private boolean conditionHolds(Condition condition, ThreadReference thread) {
+    private boolean conditionHolds(Expression condition, ThreadReference thread) {
         try {
             return condition.test(thread.frame(0), GrailsWebScope.find(vm, thread));
         } catch (PathEvaluator.Unsupported e) {
@@ -1152,11 +1151,11 @@ public final class DebugSession {
     /**
      * A logpoint's message, with {@code {expression}} replaced by what it reads.
      *
-     * <p>The expressions are read the same way a hover is, by walking fields and
-     * keys, so the same limit applies: a call or an operator is refused. Its reason
-     * is printed in place of the value rather than dropped, because a log line that
-     * silently says nothing about {@code {list.size()}} is worse than one that says
-     * why it cannot.
+     * <p>The expressions are read the same way a watch is (see Expression), so the
+     * same limit applies: what would need code run in the application is refused.
+     * Its reason is printed in place of the value rather than dropped, because a log
+     * line that silently says nothing about {@code {list.find { it }}} is worse than
+     * one that says why it cannot.
      */
     private void printLog(String template, ThreadReference thread, Location location) {
         StringBuilder out = new StringBuilder(template.length() + 16);
@@ -1181,7 +1180,7 @@ public final class DebugSession {
                     webRequest = GrailsWebScope.find(vm, thread);
                 }
                 out.append(variables.plain(
-                        PathEvaluator.evaluate(expression, frame, webRequest)));
+                        Expression.parse(expression).evaluate(frame, webRequest)));
             } catch (PathEvaluator.Unsupported e) {
                 out.append('<').append(e.getMessage()).append('>');
             } catch (Exception e) {

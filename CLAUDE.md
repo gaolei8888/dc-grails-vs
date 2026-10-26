@@ -93,6 +93,7 @@ attach 模式下不需要解析 Groovy:`ReferenceType.locationsOfLine(n)` 就是
 | logpoint、命中次数 | 0.1.10 | harness |
 | step into 进 `@Transactional`;**行断点全装 location** | 0.1.11 | harness |
 | 条件断点(**只做比较**) | 0.1.11 | harness |
+| **表达式求值第一阶段(E1)**:Watch / Debug Console / hover / 条件 / logpoint 支持运算、`&& \|\| !`、三元 / Elvis / `?.`、`size()` / `length()` / `isEmpty()`(读字段,不执行代码) | 未发布 | `verifyProtocol`(假帧 + 纯 Java e2e);Grails 与真实窗口未验 |
 | setVariable | 0.1.12 | harness |
 | step assist 按线程分开 | 0.1.13 | harness |
 | **`.gsp` 断点** | 0.1.14 | harness |
@@ -190,8 +191,9 @@ Grails 7.2.3 与 8.0.0 在每个用例里的 file:line 序列**完全一致**,�
 - **本轮已补编辑器 UI 回归**：Attach 输入框、GSP gutter 断点/单步、变量面板右键数据断点、
   真实异常上下文与无模型流程。其余功能不因此视为全部完成 UI 回归。
 - **macOS / Linux 的进程管理分支从没执行过**(`lsof` / `ps` / `SIGKILL`)。owner 说他来验。
-- **表达式求值**(条件断点的完整形态、Debug Console 的 repl)仍属 T2 —— 需要在目标 VM 内
-  编译执行 Groovy。目前只做比较与路径读取。
+- **表达式求值**:设计见 `docs/2026-10-26-expression-evaluation-design.md`。**第一阶段(E1)已做**:
+  `jdi/Expression.java`,在适配器这一侧读帧求值,不在目标里执行任何代码(见「已修(2026-10-26)」第 4 条)。
+  **第二阶段**(在目标里用它自己的 `GroovyShell` 执行:调用、闭包、GORM)未做,先跑可行性 spike(E0)。
 - **预编译 GSP 不存在**:Grails 7.2.3 没有 `compileGsp` 任务,war 里是页面源码(§7.11)。
 - **Watch 里改值(`setExpression`)延后**:合并 origin/dev 时有意没有带入本地的实现(能力不广告);Variables 面板的 `setVariable` 可用。
 - **AI 在线生成尚未实测**：本轮隔离 VS Code 没有可用模型/账号，不能将模拟 provider 算成在线验证。
@@ -288,6 +290,20 @@ owner 问过。结论是**不要再做一个聊天框**(那是 Copilot 的活),�
    待用户决定。**未在 Grails 上验证是否真的会漏。**
 3. **发现,未处理:目标退出后 `disconnect` 可能没有响应。** `run()` 每读完一条请求检查一次 `running`;若处理某条请求期间目标退出,
    循环直接结束,之后的 `disconnect` 不会被读到。只在人为注入延迟时看到;VSCode 对没有响应的 disconnect 有超时。
+
+4. **表达式求值第一阶段(E1)**(新增,不是修复)—— `jdi/Expression.java`:手写递归下降解析器 + 语法树,在适配器侧
+   读帧求值。支持:数字 / 字符串 / `true` `false` `null` 字面量;`+ - * / %`(Groovy 数字规则:小数字面量与 `/` 是
+   `BigDecimal`,`0.1 + 0.2` 得 `0.3`,`100 / 8` 得 `12.5`);字符串 `+` 拼接;比较;`&& || !`(短路);三元、Elvis、`?.`;
+   负下标、算出来的下标;`size()` / `length()` / `isEmpty()` 与 Groovy 真值 —— 都**读字段**(`ArrayList` / `HashMap` 的
+   `size`、`HashSet` 的 `map`、Grails `params` 的哈希表),不调用。纯路径表达式仍返回目标自己的值(类型、可展开与原来一致)。
+   **拒绝**(按名字):其它方法调用、`new`、闭包、赋值、`in` / `as` / `..` / `<<` 等、GString 插值、两个不同对象的 `==`
+   (那要跑 `equals()`)、对象参与运算。替换了 `onEvaluate`、条件断点(**`Condition` 已删**,条件写错时下断点就在
+   断点 message 里说明原因)、logpoint 的 `{…}`。`PathEvaluator` 只剩 `resolveRoot` / `step`。
+   **行为变化**:原来对象与字面量的 `==` 一律按身份比较(于是 `status == 'ACTIVE'` 对枚举永远是 false),现在报「需要执行
+   `equals()`」,条件断点因此会停并在 Debug Console 说明。**已知限制**:`BigDecimal` 只读得出放得进 long 的;GString、
+   `asBoolean()` 重写看不到(普通对象一律算 true);整数键的 map 仍读不了。**验证**:`verifyProtocol` 57 项(假帧单元 + 纯 Java
+   目标 e2e:Watch `x + 2`、`s.length()`、`list.size()`、`&&` 条件、logpoint `{x + 1}`、条件写错时的 message)。
+   **未验证**:Grails 靶子、真实 VSCode 窗口。jar 从 101 KB 涨到 127 KB。
 
 ### 已修(2026-10-11)
 
@@ -542,7 +558,7 @@ npm run build:server   # 必须:构建 dist/groovy-dap.jar,否则调试 adapter 
 pnpm test              # Node 单元测试(23 项,含 mock vscode 的兼容别名 8 项;其中 GSP 的 5 项要 VSCODE_BUILTIN_EXTENSIONS=<VS Code>/Contents/Resources/app/extensions)
 pnpm test:editor       # 独立 Grails 靶子 + 隔离 VS Code + Playwright(playwright-core 只在这里用,devDependency,不随 vsix 发布)
 pnpm lint              # 0 error / 10 warning(都是 extension.js 里没用的 `err`)
-(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(48 项;2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e,2026-10-26 加了 configurationDone 竞态的回归检查);`./gradlew build` 也会跑
+(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(57 项;2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e,2026-10-26 加了 configurationDone 竞态的回归检查与表达式求值 E1 的检查);`./gradlew build` 也会跑
 ```
 
 装到真实 VSCode 里试(不是 F5 那个 Extension Development Host,两者是两份代码):

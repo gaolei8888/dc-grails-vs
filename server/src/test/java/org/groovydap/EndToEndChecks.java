@@ -389,12 +389,23 @@ final class EndToEndChecks {
         List<Map<String, Object>> kids = s.children(item);
         eq("name", kids.get(0).get("name"), "the result expands like the pane's variable");
 
+        // Expressions answered by reading: arithmetic, the size-like calls, logic.
+        eq("42", body(s.evaluate(frame, "x + 2", "watch")).get("result"), "x + 2");
+        eq("8", body(s.evaluate(frame, "s.length()", "repl")).get("result"), "s.length()");
+        eq("2", body(s.evaluate(frame, "list.size()", "watch")).get("result"), "list.size()");
+        eq("3", body(s.evaluate(frame, "arr.length", "watch")).get("result"), "arr.length");
+        eq("true", body(s.evaluate(frame, "x > 3 && item.next != null", "watch")).get("result"), "&&");
+        eq("null", body(s.evaluate(frame, "item.next.next?.name", "hover")).get("result"), "?.");
+        eq("\"inner\"", body(s.evaluate(frame, "item.next.next?.name ?: item.next.name", "watch"))
+                .get("result"), "Elvis");
+
         String[][] refused = {
-            {"y + 1", "operators are not supported"},
-            {"x + 1", "operators are not supported"},
-            {"x = 3", "operators are not supported"},
+            {"y + 1", "no local, field or request attribute named y"},
+            {"x = 3", "assignment is not supported"},
             {"arr.length()", "method calls are not supported"},
             {"item.toString()", "method calls are not supported"},
+            {"list.find { it }", "closures are not supported"},
+            {"item == item.next", "cannot compare"},
         };
         for (String[] bad : refused) {
             Map<String, Object> r = s.evaluate(frame, bad[0], "watch");
@@ -634,21 +645,25 @@ final class EndToEndChecks {
 
             test("e2e: conditions, logpoints and hit counts decide whether a line stops (origin/dev features)", () -> {
                 // A true condition stops; line 15 runs once with x == 40.
-                try (Target target = new Target(dir)) {
-                    Session s = new Session();
-                    try {
-                        int threadId = s.attachAndHit(target, dir,
-                                List.of(map("line", BREAKPOINT_LINE, "condition", "x == 40")),
-                                BREAKPOINT_LINE, true);
-                        eq(BREAKPOINT_LINE, intOf(s.topFrame(threadId).get("line")), "true condition stops");
-                        body(s.channel.request("disconnect", null));
-                        s.joinCleanly();
-                    } finally {
-                        s.channel.closeClient();
+                for (String condition : new String[] {"x == 40", "x + 2 == 42 && !flag && list.size() == 2"}) {
+                    try (Target target = new Target(dir)) {
+                        Session s = new Session();
+                        try {
+                            int threadId = s.attachAndHit(target, dir,
+                                    List.of(map("line", BREAKPOINT_LINE, "condition", condition)),
+                                    BREAKPOINT_LINE, true);
+                            eq(BREAKPOINT_LINE, intOf(s.topFrame(threadId).get("line")),
+                                    "true condition stops: " + condition);
+                            body(s.channel.request("disconnect", null));
+                            s.joinCleanly();
+                        } finally {
+                            s.channel.closeClient();
+                        }
                     }
                 }
                 // A false condition, and a hit count of 2 on a line that runs once: no stop, the target runs to the end.
-                for (String[] never : new String[][] {{"condition", "x == 41"}, {"hitCondition", "2"}}) {
+                for (String[] never : new String[][] {{"condition", "x == 41"},
+                        {"condition", "x > 3 && list.isEmpty()"}, {"hitCondition", "2"}}) {
                     try (Target target = new Target(dir)) {
                         Session s = new Session();
                         try {
@@ -666,12 +681,30 @@ final class EndToEndChecks {
                         }
                     }
                 }
+                // A condition that cannot be used is reported when it is set, with the reason.
+                try (Target target = new Target(dir)) {
+                    Session s = new Session();
+                    try {
+                        s.attachOnly(target, dir, "target ready");
+                        Map<String, Object> bp = list(body(s.channel.request("setBreakpoints", map(
+                                "source", map("path", dir.resolve("Target.java").toString()),
+                                "breakpoints", List.of(map("line", BREAKPOINT_LINE, "condition", "x = 3"))))),
+                                "breakpoints").get(0);
+                        that(String.valueOf(bp.get("message")).contains(
+                                "condition \"x = 3\" cannot be used: assignment is not supported"),
+                                "message: " + bp.get("message"));
+                        body(s.channel.request("disconnect", null));
+                        s.joinCleanly();
+                    } finally {
+                        s.channel.closeClient();
+                    }
+                }
                 // A logpoint prints and does not stop: the first stop is the plain breakpoint on the next line.
                 try (Target target = new Target(dir)) {
                     Session s = new Session();
                     try {
                         int threadId = s.attachAndHit(target, dir, List.of(
-                                map("line", BREAKPOINT_LINE, "logMessage", "x={x}"),
+                                map("line", BREAKPOINT_LINE, "logMessage", "x={x} next={x + 1} s={s.length()}"),
                                 map("line", BREAKPOINT_LINE + 1)), BREAKPOINT_LINE, true);
                         eq(BREAKPOINT_LINE + 1, intOf(s.topFrame(threadId).get("line")),
                                 "the logpoint line did not stop");
@@ -681,7 +714,7 @@ final class EndToEndChecks {
                             Map<String, Object> b = (Map<String, Object>) e.get("body");
                             printed.add(String.valueOf(b.get("output")));
                         }
-                        that(printed.contains("x=40\n"), "logpoint output: " + printed);
+                        that(printed.contains("x=40 next=41 s=8\n"), "logpoint output: " + printed);
                         body(s.channel.request("disconnect", null));
                         s.joinCleanly();
                     } finally {

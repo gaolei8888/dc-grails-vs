@@ -467,6 +467,22 @@ public final class Variables {
      * <p>Same rendering as the pane, so a hover and the variables view never
      * disagree about what something is.
      */
+    /**
+     * An {@link Expression} result: the target's own value is described exactly as
+     * the pane describes it; a value an operator computed on this side has no
+     * children and no handle.
+     */
+    public synchronized Map<String, Object> describeResult(Object value) {
+        if (value == null || value instanceof Value) {
+            return describeResult((Value) value);
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("result", Expression.render(value));
+        body.put("type", Expression.typeName(value));
+        body.put("variablesReference", 0);
+        return body;
+    }
+
     public synchronized Map<String, Object> describeResult(Value value) {
         Map<String, Object> described = describe("", value, null);
         Map<String, Object> body = new LinkedHashMap<>();
@@ -485,6 +501,14 @@ public final class Variables {
      */
     public synchronized String plain(Value value) {
         return plain(value, 0);
+    }
+
+    /** {@link #plain(Value)} for an {@link Expression} result. */
+    public synchronized String plain(Object value) {
+        if (value == null || value instanceof Value) {
+            return plain((Value) value, 0);
+        }
+        return Expression.text(value);
     }
 
     private String plain(Value value, int depth) {
