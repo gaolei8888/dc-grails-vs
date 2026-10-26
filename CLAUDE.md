@@ -557,7 +557,9 @@ output channel 的旧文本也不会回头重写,要重新 Run 一次才看得�
 origin/dev 的旧说法「次版本号必须是奇数才算 pre-release」不准确,本次合并没有去核实官方文档)。PAT 的 scope 要
 Marketplace → Manage,organization 必须选 All accessible organizations,否则 401。
 
-`server/` 自带 gradle wrapper(8.14.3),用 JDK 17 构建。编译和运行都需要
+`server/` 自带 gradle wrapper(**9.8.0**,2026-10-25 从 8.14.3 升上来),字节码目标是 17(`options.release = 17`),
+宿主 JDK 17 起都行;**Gradle 8.14.3 跑不了 JDK 25**(`Unsupported class file major version 69`),9.x 可以(JDK 25.0.2 上 `./gradlew build` 实测通过)。
+升级时 `build` 因 java 插件自带的 `test` 任务发现不到 JUnit 测试而失败,`build.gradle` 里已设 `failOnNoDiscoveredTests = false`。编译和运行都需要
 `--add-modules jdk.jdi` —— 该模块不在默认根模块集合里。
 
 本机依赖已修复。此前 pnpm virtual store 还指向移动前目录，`pnpm install --force` 后恢复。

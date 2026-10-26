@@ -51,3 +51,8 @@ tasks.register('verifyProtocol', JavaExec) {
     jvmArgs '--add-modules', 'jdk.jdi'
 }
 tasks.named('check') { dependsOn 'verifyProtocol' }
+
+// The java plugin's own `test` task looks for JUnit tests, and there are none:
+// the checks above are plain main() classes. Gradle 8 only warned about that;
+// Gradle 9 fails the build ("did not discover any tests to execute").
+tasks.named('test') { failOnNoDiscoveredTests = false }
