@@ -189,8 +189,8 @@ A 能答的就不进目标 VM,省一次编译、也少一次风险。
 | E0 | **spike(丢弃型)**:在 `dbgtarget8` 停住时,用 JDI 在目标里 `new GroovyShell(loader, binding).evaluate("list.size()")`;同时实测:`GroovyShell` 是否已加载、`Reference` 进 `Binding` 的行为、超时 / 死锁时 `interrupt()` 是否能解开、invoke 期间撞上断点会怎样、编译耗时 | 无 | **已做**(2026-10-26,结果见 §8) |
 | E1 | 第一阶段解析器(A),替换 `PathEvaluator` 入口与 `Condition`;按 `context` 分流 | 无,可与 E0 并行 | **已做**(2026-10-26,`jdi/Expression.java`;第一阶段不执行代码,所以还不需要按 `context` 分流) |
 | E2 | E1 的测试与 e2e | E1 |
-| E3 | 第二阶段求值器(B):`Binding` 构造、classLoader、调用、异常、帧失效 | E0 的结论 |
-| E4 | 超时 / 卡死的出路;求值期间停用断点 | E0 的结论 |
+| E3 | 第二阶段求值器(B):`Binding` 构造、classLoader、调用、异常、帧失效 | E0 的结论 | **已做**(`jdi/TargetEvaluator.java`;另:闭包帧的捕获变量在闭包对象的字段里,要一并放进 `Binding`;纯 Groovy 程序里 `GroovyShell` 未加载,经 `Class.forName` 加载) |
+| E4 | 超时 / 卡死的出路;求值期间停用断点 | E0 的结论 | **已做**(恢复持锁线程;**新发现**:也可能被正在加载类的停住线程挡住,那不是 Java 锁,只能报错让用户 Continue) |
 | E5 | 条件 / logpoint 走 B;编译缓存 | E3 |
 | E6 | 扩展侧设置(`grails.debug.evaluate.*`)、README、`CLAUDE.md` | E3 |
 | E7 | Grails 7 / 8 靶子与真实窗口验证 | E3–E6 |

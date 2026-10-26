@@ -22,8 +22,20 @@ public final class PathEvaluator {
     public static final class Unsupported extends Exception {
         private static final long serialVersionUID = 1L;
 
+        /**
+         * Whether running the expression in the application could answer it. False
+         * for what must never be run from a debugger's evaluate -- an assignment,
+         * which would change only a copy and look as if it had changed the variable.
+         */
+        public final boolean runnable;
+
         Unsupported(String message) {
+            this(message, true);
+        }
+
+        Unsupported(String message, boolean runnable) {
             super(message);
+            this.runnable = runnable;
         }
     }
 

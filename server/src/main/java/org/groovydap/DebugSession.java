@@ -42,6 +42,7 @@ import org.groovydap.jdi.GspSource;
 import org.groovydap.jdi.PathEvaluator;
 import org.groovydap.jdi.SourceLocator;
 import org.groovydap.jdi.StopDeduper;
+import org.groovydap.jdi.TargetEvaluator;
 import org.groovydap.jdi.Variables;
 
 import java.io.IOException;
@@ -137,6 +138,11 @@ public final class DebugSession {
     private volatile ExceptionEvent lastException;
     private volatile boolean running = true;
     private volatile boolean configured;
+    /** Code from an evaluation is running in the target: its events are not stops. */
+    private volatile boolean evaluating;
+    private TargetEvaluator targetEvaluator;
+    /** Whether a watch may run code in the target; the Debug Console always may. */
+    private boolean watchRunsCode = true;
 
     private List<String> stepExcludes = DEFAULT_STEP_EXCLUDES;
     private boolean projectCodeOnly = true;
@@ -255,6 +261,11 @@ public final class DebugSession {
         binder = new BreakpointBinder(vm, this::log, this::sendBreakpointChanged);
         sources = new SourceLocator(strings(args.get("sourcePaths")));
         trace = Boolean.TRUE.equals(args.get("trace"));
+        if (args.containsKey("evaluateWatchRunsCode")) {
+            watchRunsCode = !Boolean.FALSE.equals(args.get("evaluateWatchRunsCode"));
+        }
+        targetEvaluator = new TargetEvaluator(vm, this::log,
+                number(args.get("evaluateTimeoutMs"), 5_000), on -> evaluating = on);
         if (args.containsKey("stepIntoProjectCodeOnly")) {
             projectCodeOnly = Boolean.TRUE.equals(args.get("stepIntoProjectCodeOnly"));
         }
@@ -661,17 +672,42 @@ public final class DebugSession {
             transport.sendError(request, "no frame to evaluate against");
             return;
         }
+        String expression = String.valueOf(args.get("expression"));
         try {
             StackFrame frame = thread.frame(frameIndex);
-            Object value = Expression.parse(String.valueOf(args.get("expression")))
-                    .evaluate(frame, GrailsWebScope.find(vm, thread));
+            Object value = Expression.parse(expression).evaluate(frame, GrailsWebScope.find(vm, thread));
             transport.sendResponse(request, variables.describeResult(value));
         } catch (PathEvaluator.Unsupported e) {
-            transport.sendError(request, e.getMessage());
+            // Not run when it must not be, when this context may not, or when there
+            // is no Groovy to run it with -- then the reading side's reason is the
+            // more useful one ("no local named y", not "no Groovy runtime").
+            if (!e.runnable || !mayRunCode(String.valueOf(args.get("context")))
+                    || !targetEvaluator.hasGroovy()) {
+                transport.sendError(request, e.getMessage());
+                return;
+            }
+            // Reading could not answer it; the user typed it, so run it.
+            try {
+                Value value = targetEvaluator.evaluate(thread, frameIndex, expression);
+                transport.sendResponse(request, variables.describeResult(value));
+            } catch (PathEvaluator.Unsupported inTarget) {
+                transport.sendError(request, inTarget.getMessage());
+            }
         } catch (Exception e) {
             transport.sendError(request, e.getClass().getSimpleName()
                     + (e.getMessage() == null ? "" : ": " + e.getMessage()));
         }
+    }
+
+    /**
+     * A hover never runs code: the mouse resting on a word is not a request to run
+     * anything. A watch does unless turned off; the Debug Console always does.
+     */
+    private boolean mayRunCode(String context) {
+        if ("hover".equals(context)) {
+            return false;
+        }
+        return !"watch".equals(context) || watchRunsCode;
     }
 
     private void onContinue(Map<String, Object> request) {
@@ -1043,6 +1079,28 @@ public final class DebugSession {
                 return;
             }
             if (set == null) {
+                continue;
+            }
+
+            if (evaluating) {
+                // Events caused by code an evaluation is running. Requests that stop
+                // are off during one (TargetEvaluator), but a class loaded meanwhile
+                // gets its breakpoints installed enabled. Nothing here is a stop the
+                // user asked for, and holding the set would hang the evaluation.
+                for (Event event : set) {
+                    if (event instanceof ClassPrepareEvent) {
+                        binder.onClassPrepare(((ClassPrepareEvent) event).referenceType());
+                    } else if (event instanceof VMDeathEvent || event instanceof VMDisconnectEvent) {
+                        onTargetGone();
+                        return;
+                    }
+                }
+                try {
+                    set.resume();
+                } catch (VMDisconnectedException e) {
+                    onTargetGone();
+                    return;
+                }
                 continue;
             }
 
@@ -1510,6 +1568,9 @@ public final class DebugSession {
         }
         variables.reset();
         stoppedThread = null;
+        if (targetEvaluator != null) {
+            targetEvaluator.releasePinned();
+        }
         EventSet set = suspendedSet;
         suspendedSet = null;
         try {

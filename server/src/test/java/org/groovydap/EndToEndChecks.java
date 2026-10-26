@@ -99,7 +99,7 @@ final class EndToEndChecks {
     }
 
     /** A spawned target JVM waiting for a debugger, and what it printed. */
-    private static final class Target implements AutoCloseable {
+    static final class Target implements AutoCloseable {
         final Process process;
         final int port;
         final List<String> output = Collections.synchronizedList(new ArrayList<>());
@@ -109,10 +109,14 @@ final class EndToEndChecks {
         }
 
         Target(Path dir, String mainClass) throws Exception {
+            this(dir.toString(), mainClass);
+        }
+
+        Target(String classpath, String mainClass) throws Exception {
             String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
             process = new ProcessBuilder(java,
                     "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0",
-                    "-cp", dir.toString(), mainClass)
+                    "-cp", classpath, mainClass)
                     .redirectErrorStream(true).start();
             Thread reader = new Thread(() -> {
                 try (BufferedReader r = new BufferedReader(new InputStreamReader(
@@ -194,7 +198,7 @@ final class EndToEndChecks {
         return dir;
     }
 
-    private static Map<String, Object> map(Object... kv) {
+    static Map<String, Object> map(Object... kv) {
         Map<String, Object> m = new LinkedHashMap<>();
         for (int i = 0; i < kv.length; i += 2) {
             m.put((String) kv[i], kv[i + 1]);
@@ -203,17 +207,17 @@ final class EndToEndChecks {
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> body(Map<String, Object> response) {
+    static Map<String, Object> body(Map<String, Object> response) {
         that(Boolean.TRUE.equals(response.get("success")), "request failed: " + response);
         return (Map<String, Object>) response.get("body");
     }
 
     @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> list(Map<String, Object> body, String key) {
+    static List<Map<String, Object>> list(Map<String, Object> body, String key) {
         return (List<Map<String, Object>>) body.get(key);
     }
 
-    private static Map<String, Object> named(List<Map<String, Object>> vars, String name) {
+    static Map<String, Object> named(List<Map<String, Object>> vars, String name) {
         for (Map<String, Object> v : vars) {
             if (name.equals(v.get("name"))) {
                 return v;
@@ -222,12 +226,12 @@ final class EndToEndChecks {
         throw new AssertionError("no variable " + name + " in " + vars);
     }
 
-    private static int intOf(Object o) {
+    static int intOf(Object o) {
         return ((Number) o).intValue();
     }
 
     /** One session on its own thread, plus the client end of the loopback. */
-    private static final class Session {
+    static final class Session {
         final LoopbackChannel channel = new LoopbackChannel();
         final DebugSession session = new DebugSession(channel);
         volatile Throwable runFailure;
@@ -283,9 +287,16 @@ final class EndToEndChecks {
 
         /** initialize + attach, up to the point where breakpoints may be set. */
         void attachOnly(Target target, Path dir, String ready) throws Exception {
+            attachOnly(target, dir, ready, map());
+        }
+
+        /** The same, with extra attach arguments (evaluateTimeoutMs, evaluateWatchRunsCode, ...). */
+        void attachOnly(Target target, Path dir, String ready, Map<String, Object> extra) throws Exception {
             body(channel.request("initialize", map("adapterID", "groovy")));
-            body(channel.request("attach", map("hostName", "127.0.0.1", "port", target.port,
-                    "sourcePaths", List.of(dir.toString()), "timeout", 15000)));
+            Map<String, Object> attach = map("hostName", "127.0.0.1", "port", target.port,
+                    "sourcePaths", List.of(dir.toString()), "timeout", 15000);
+            attach.putAll(extra);
+            body(channel.request("attach", attach));
             channel.awaitEvent("initialized", 15_000);
             target.awaitOutput(ready);
         }

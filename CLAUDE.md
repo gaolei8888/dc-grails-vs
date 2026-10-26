@@ -193,7 +193,7 @@ Grails 7.2.3 与 8.0.0 在每个用例里的 file:line 序列**完全一致**,�
 - **macOS / Linux 的进程管理分支从没执行过**(`lsof` / `ps` / `SIGKILL`)。owner 说他来验。
 - **表达式求值**:设计见 `docs/2026-10-26-expression-evaluation-design.md`。**第一阶段(E1)已做**:
   `jdi/Expression.java`,在适配器这一侧读帧求值,不在目标里执行任何代码(见「已修(2026-10-26)」第 4 条)。
-  **第二阶段**(在目标里用它自己的 `GroovyShell` 执行:调用、闭包、GORM)未做,先跑可行性 spike(E0)。
+  **第二阶段的 E3 / E4 已做**(`jdi/TargetEvaluator.java`,见「已修(2026-10-26)」第 5 条);E5(条件 / logpoint 执行代码)、E6(扩展设置)、E7(Grails / 真实窗口)未做。
 - **预编译 GSP 不存在**:Grails 7.2.3 没有 `compileGsp` 任务,war 里是页面源码(§7.11)。
 - **Watch 里改值(`setExpression`)延后**:合并 origin/dev 时有意没有带入本地的实现(能力不广告);Variables 面板的 `setVariable` 可用。
 - **AI 在线生成尚未实测**：本轮隔离 VS Code 没有可用模型/账号，不能将模拟 provider 算成在线验证。
@@ -251,9 +251,11 @@ owner 问过。结论是**不要再做一个聊天框**(那是 Copilot 的活),�
   自己没法调。其余理由(启动延迟、vsix 体积、JDI 是 Java API)见文档 §10
 - 目标结构:`extension.js`(Grails 专属)+ `server/`(面向通用 Groovy,对 Grails 零依赖,
   将来可零重构抽走)→ `dist/groovy-dap.jar` 打进 vsix
-- **读的那一侧一行代码都不跑**(hover / logpoint / 条件 / 变量面板 / 数据断点)。
-  **唯一的例外是 setVariable 造装箱值时调 `Integer.valueOf`**(只限 8 个 JDK 装箱类,`INVOKE_SINGLE_THREADED`),
-  理由与边界见 §7.8;`WriteChecks` 里有检查把「目标里只跑过这 8 个类的 valueOf」钉住
+- **读的那一侧一行代码都不跑**(hover / 变量面板 / 数据断点;条件与 logpoint 目前也只读)。
+  **2026-10-26 用户同意改写这条决策**(设计稿 §4.5、§7):**用户主动输入的表达式**(Debug Console;Watch 默认也算,
+  attach 参数 `evaluateWatchRunsCode: false` 可关)在第一阶段读不出来时,可以在目标里执行,且只经由
+  `TargetEvaluator`(目标自己的 `GroovyShell`)这一条路径。hover 永远不执行。setVariable 造装箱值的 `valueOf` 例外照旧
+  (只限 8 个 JDK 装箱类,`INVOKE_SINGLE_THREADED`,理由与边界见设计文档 §7.8,`WriteChecks` 钉住);第二阶段的执行由 `GroovyEndToEndChecks` 覆盖。
 - 编译与运行都需要 `--add-modules jdk.jdi`(该模块不在默认根模块集合中)
 - **发布到 Marketplace** —— vsix 体积是真实约束。2026-10-12 移除 QA 之后实测(`vsce package --no-dependencies --pre-release`):
   vsix 155,076 字节、15 个文件(移除前、并入 origin/dev 之后是 3,381,267 字节、147 个文件,大头是 `dist/qa-browser` 里的 Playwright driver);
@@ -304,6 +306,24 @@ owner 问过。结论是**不要再做一个聊天框**(那是 Copilot 的活),�
    `asBoolean()` 重写看不到(普通对象一律算 true);整数键的 map 仍读不了。**验证**:`verifyProtocol` 57 项(假帧单元 + 纯 Java
    目标 e2e:Watch `x + 2`、`s.length()`、`list.size()`、`&&` 条件、logpoint `{x + 1}`、条件写错时的 message)。
    **未验证**:Grails 靶子、真实 VSCode 窗口。jar 从 101 KB 涨到 127 KB。
+
+5. **表达式求值第二阶段 E3 / E4:在目标里执行**(新增)—— `jdi/TargetEvaluator.java`。Debug Console(与默认的 Watch)里
+   第一阶段读不出来的表达式,用**目标自己的** `GroovyShell` 执行:先读帧(调用会让旧帧作废);停用全部断点 / 异常 / 单步 /
+   方法进出 / 数据断点请求,结束后恢复(否则撞上断点调用永远不返回,E0 实测);局部变量与闭包捕获的变量**解包** `Reference`、
+   装箱后放进 `Binding`;表达式包成 `{ -> expr }`,delegate 是停住的对象(闭包帧里是闭包对象),所以裸字段名 / 方法名可用;
+   `this` 改写成绑定变量(闭包帧里是外层对象,不是闭包);类加载器用帧所在类的,应用类可按名字引用;`GroovyShell` 未加载时
+   (纯 Groovy 程序就是,Grails 里已加载)经 `Class.forName` 加载;GString 结果显示成文本;表达式抛的异常报成
+   `类型: 消息`。事件循环在求值期间不宣布任何停止(只处理类加载)。新建对象都 `disableCollection`,结果钉到下次恢复。
+   **E4**:attach 参数 `evaluateTimeoutMs`(默认 5000)。超时后若求值线程在等 Java 锁,**只恢复持锁线程**,在 Debug Console
+   说明「应用不再完全暂停」,再等一轮;找不到持锁者则报错并带上线程状态和位置,提示点 Continue。
+   **分流**:hover 只读;赋值永远拒绝(不执行);目标里没有 Groovy(纯 Java)时保留第一阶段的报错原话。
+   **验证**:`GroovyEndToEndChecks`,测试时用 Gradle 缓存里的 Groovy 4.0.33 与 5.1.3 现场编译一个 `.groovy` 目标,两版各 5 项:
+   调用 / Watch / GString / 裸方法名 / `this` / 结果可展开 / 异常 / 未知名字 / hover 不执行 / 赋值拒绝 / 求值后帧与局部变量仍对;
+   闭包帧里的捕获变量与 `this`;求值时断点不触发、之后照常触发;持锁死锁被恢复持锁线程解开;`evaluateWatchRunsCode: false`。
+   修改后连跑 10 次全过。**已知限制(实测)**:求值可能被**另一个停住的、正在加载类的线程**挡住 —— 不是 Java 锁,找不到持有者,
+   只能报错让用户 Continue(曾在靶子里 holder 线程活跃时偶发,约 1/10;靶子已改成其它检查停下时没有第二个线程)。
+   超时放弃的求值仍在目标里跑时,事件循环继续放行事件,Continue 之后、它跑完之前别的线程撞上断点不会显示(推断,未测)。
+   **未验证**:Grails 靶子、真实 VSCode 窗口(E7);扩展侧还没有把这两个 attach 参数做成设置(E6)。jar 141 KB。
 
 ### 已修(2026-10-11)
 
@@ -558,7 +578,7 @@ npm run build:server   # 必须:构建 dist/groovy-dap.jar,否则调试 adapter 
 pnpm test              # Node 单元测试(23 项,含 mock vscode 的兼容别名 8 项;其中 GSP 的 5 项要 VSCODE_BUILTIN_EXTENSIONS=<VS Code>/Contents/Resources/app/extensions)
 pnpm test:editor       # 独立 Grails 靶子 + 隔离 VS Code + Playwright(playwright-core 只在这里用,devDependency,不随 vsix 发布)
 pnpm lint              # 0 error / 10 warning(都是 extension.js 里没用的 `err`)
-(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(57 项;2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e,2026-10-26 加了 configurationDone 竞态的回归检查与表达式求值 E1 的检查);`./gradlew build` 也会跑
+(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(67 项,其中 10 项要 Groovy jar:取 Gradle 缓存或 `GROOVY_JARS`,找不到就报 skip;2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e,2026-10-26 加了 configurationDone 竞态的回归检查与表达式求值 E1 的检查);`./gradlew build` 也会跑
 ```
 
 装到真实 VSCode 里试(不是 F5 那个 Extension Development Host,两者是两份代码):

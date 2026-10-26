@@ -16,10 +16,13 @@ public final class VerifyProtocol {
         WriteChecks.run();
         System.out.println("end-to-end checks (loopback channel, no Grails)");
         EndToEndChecks.run();
+        System.out.println("end-to-end checks against a Groovy target (code run in the target)");
+        GroovyEndToEndChecks.run();
 
         int failed = Check.failures().size();
         System.out.println();
-        System.out.println("verifyProtocol: " + Check.passed() + " passed, " + failed + " failed");
+        System.out.println("verifyProtocol: " + Check.passed() + " passed, " + failed + " failed"
+                + (Check.skipped() > 0 ? ", " + Check.skipped() + " skipped" : ""));
         for (String f : Check.failures()) {
             System.out.println("  FAILED " + f);
         }

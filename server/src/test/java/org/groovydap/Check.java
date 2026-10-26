@@ -12,6 +12,7 @@ final class Check {
     }
 
     private static int passed;
+    private static int skipped;
     private static final List<String> failures = new ArrayList<>();
 
     private Check() {
@@ -26,6 +27,16 @@ final class Check {
             failures.add(name + ": " + t);
             System.out.println("  FAIL " + name + ": " + t);
         }
+    }
+
+    /** A check that could not run here, said out loud rather than counted as a pass. */
+    static void skip(String name, String why) {
+        skipped++;
+        System.out.println("  skip " + name + ": " + why);
+    }
+
+    static int skipped() {
+        return skipped;
     }
 
     static void that(boolean condition, String message) {

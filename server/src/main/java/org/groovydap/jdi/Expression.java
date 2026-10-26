@@ -59,7 +59,7 @@ public final class Expression {
     public static Expression parse(String text) throws PathEvaluator.Unsupported {
         String trimmed = text == null ? "" : text.trim();
         if (trimmed.isEmpty()) {
-            throw new PathEvaluator.Unsupported("empty expression");
+            throw new PathEvaluator.Unsupported("empty expression", false);
         }
         Parser parser = new Parser(trimmed, Lexer.tokens(trimmed));
         Node root = parser.expression();
@@ -309,7 +309,7 @@ public final class Expression {
             if (t.kind == Kind.OP) {
                 if (ASSIGNMENTS.contains(t.text)) {
                     return new PathEvaluator.Unsupported("assignment is not supported here: "
-                            + "change a value from the Variables pane");
+                            + "change a value from the Variables pane", false);
                 }
                 if (t.is("{") || t.is("}") || t.is("->")) {
                     return closures();
