@@ -801,6 +801,35 @@ final class EndToEndChecks {
                 }
             });
 
+            test("e2e: configurationDone does not resume a stop that was already announced", () -> {
+                // The VM's start-up suspension is released at attach (the VMStart event set),
+                // so the target can reach a breakpoint before configurationDone arrives.
+                // configurationDone used to resume whatever event set was holding the VM --
+                // which was that breakpoint's -- leaving a thread reported stopped but running.
+                try (Target target = new Target(dir, "Flow")) {
+                    Session s = new Session();
+                    try {
+                        s.attachOnly(target, dir, "flow ready");
+                        s.breakpointsIn(dir, "Flow.java", 10);
+                        target.release();
+                        int threadId = intOf(s.awaitStop("breakpoint").get("threadId"));
+                        body(s.channel.request("configurationDone", null));
+                        Map<String, Object> top = s.topFrame(threadId);
+                        eq("Flow.inner", top.get("name"), "still stopped in inner");
+                        eq(10, intOf(top.get("line")), "line");
+                        that(!target.output.contains("flow done 12"), "the target ran on: " + target.output);
+
+                        body(s.channel.request("continue", map("threadId", threadId)));
+                        s.channel.awaitEvent("terminated", 20_000);
+                        body(s.channel.request("disconnect", null));
+                        s.joinCleanly();
+                        that(target.output.contains("flow done 12"), "target output: " + target.output);
+                    } finally {
+                        s.channel.closeClient();
+                    }
+                }
+            });
+
             test("e2e: disconnect while stopped detaches, resumes the target, which exits 0", () -> {
                 try (Target target = new Target(dir)) {
                     Session s = new Session();

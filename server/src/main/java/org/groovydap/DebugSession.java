@@ -340,8 +340,13 @@ public final class DebugSession {
     private void onConfigurationDone(Map<String, Object> request) {
         transport.sendResponse(request, null);
         configured = true;
-        // The target may have been started with suspend=y and be waiting for us.
-        resumeTarget();
+        // Nothing to resume. A suspend=y target is already running by now: its
+        // start-up suspension arrives as the VMStart event set, which the event loop
+        // resumes at attach like any set it does not stop on. Resuming here used to
+        // find a breakpoint's event set instead whenever the target reached one
+        // before configurationDone -- or between this response and the resume --
+        // and released it, leaving the client with a "stopped" thread that was
+        // running (an empty stackTrace).
     }
 
     private void onThreads(Map<String, Object> request) {

@@ -272,6 +272,23 @@ owner 问过。结论是**不要再做一个聊天框**(那是 Copilot 的活),�
 
 ## 已知缺陷
 
+### 已修(2026-10-26)
+
+1. ~~**`configurationDone` 放掉刚宣布的断点停止**~~ —— 现象:收到 `stopped`,但 `stackTrace` 是空的(线程其实在跑)。
+   最早表现为新加的 `stepOut` e2e 偶发失败(约 16 次里 4 次,之后 65 次没再出现)。**根因**:`suspend=y` 目标的启动挂起
+   以 `VMStartEvent` 事件集送达,事件循环在 attach 时就把它恢复了(临时日志确认,`configured=false`);`onConfigurationDone`
+   先回响应、再 `resumeTarget()`,后者恢复「当前挂着 VM 的事件集」—— 目标若在 `configurationDone` 之前、或在回响应与恢复之间
+   撞上断点,恢复的就是那个断点的事件集。**证据**:在回响应与恢复之间注入 300ms 延迟,6 个停在断点的 e2e 全部稳定失败,报错相同。
+   **修法**:`onConfigurationDone` 不再恢复任何东西(那次恢复正常情况下本来就是空操作)。新增确定性的回归检查
+   (`configurationDone does not resume a stop that was already announced`:放行目标、等到 `stopped`、再发 `configurationDone`、取栈),
+   旧代码上稳定失败,修复后通过。修复后 `verifyProtocol` 连续 20 次全过,满 CPU 负载下 10 次全过。**未验证**:真实 VSCode / Grails 靶子。
+2. **发现,未处理:启动期断点可能会漏。** 设计文档 §7 记的是「attach + `configurationDone` 放行 `suspend=y` 的目标」,实际是 attach
+   时就放行(见上)。所以 `setBreakpoints` 到达之前就执行的代码(例如 `BootStrap`)上的断点可能停不住;MCP 设计稿里「断点必须在
+   `configurationDone` 之前设」的前提也因此不成立。要支持就得把 `VMStart` 事件集挂到 `configurationDone` 再放 —— 会改变调试器行为,
+   待用户决定。**未在 Grails 上验证是否真的会漏。**
+3. **发现,未处理:目标退出后 `disconnect` 可能没有响应。** `run()` 每读完一条请求检查一次 `running`;若处理某条请求期间目标退出,
+   循环直接结束,之后的 `disconnect` 不会被读到。只在人为注入延迟时看到;VSCode 对没有响应的 disconnect 有超时。
+
 ### 已修(2026-10-11)
 
 **前两条都只用脚本驱动的 DAP 客户端在 Grails 7.2.3 与 8.0.0(JDK 21)上验过,没在 VSCode UI 里跑过。
@@ -525,7 +542,7 @@ npm run build:server   # 必须:构建 dist/groovy-dap.jar,否则调试 adapter 
 pnpm test              # Node 单元测试(23 项,含 mock vscode 的兼容别名 8 项;其中 GSP 的 5 项要 VSCODE_BUILTIN_EXTENSIONS=<VS Code>/Contents/Resources/app/extensions)
 pnpm test:editor       # 独立 Grails 靶子 + 隔离 VS Code + Playwright(playwright-core 只在这里用,devDependency,不随 vsix 发布)
 pnpm lint              # 0 error / 10 warning(都是 extension.js 里没用的 `err`)
-(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(47 项,2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e);`./gradlew build` 也会跑
+(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(48 项;2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e,2026-10-26 加了 configurationDone 竞态的回归检查);`./gradlew build` 也会跑
 ```
 
 装到真实 VSCode 里试(不是 F5 那个 Extension Development Host,两者是两份代码):
