@@ -266,14 +266,16 @@ final class EndToEndChecks {
             body(channel.request("attach", map("hostName", "127.0.0.1", "port", target.port,
                     "sourcePaths", List.of(dir.toString()), "timeout", 15000)));
             channel.awaitEvent("initialized", 15_000);
-            target.awaitOutput("target ready");
             Map<String, Object> bps = body(channel.request("setBreakpoints", map(
                     "source", map("path", dir.resolve("Target.java").toString()),
                     "breakpoints", wanted)));
+            // Not verified yet: the target is held at its start, before Target is
+            // loaded, so the breakpoint binds when the class is prepared.
             Map<String, Object> bp = list(bps, "breakpoints").get(0);
-            eq(Boolean.TRUE, bp.get("verified"), "breakpoint verified: " + bp);
             eq(line, intOf(bp.get("line")), "line");
             body(channel.request("configurationDone", null));
+            // Held at its start until configurationDone; only now does main() run.
+            target.awaitOutput("target ready");
             target.release();
             if (!expectStop) {
                 return -1;
@@ -286,19 +288,18 @@ final class EndToEndChecks {
         }
 
         /** initialize + attach, up to the point where breakpoints may be set. */
-        void attachOnly(Target target, Path dir, String ready) throws Exception {
-            attachOnly(target, dir, ready, map());
+        void attachOnly(Target target, Path dir) throws Exception {
+            attachOnly(target, dir, map());
         }
 
         /** The same, with extra attach arguments (evaluateTimeoutMs, evaluateWatchRunsCode, ...). */
-        void attachOnly(Target target, Path dir, String ready, Map<String, Object> extra) throws Exception {
+        void attachOnly(Target target, Path dir, Map<String, Object> extra) throws Exception {
             body(channel.request("initialize", map("adapterID", "groovy")));
             Map<String, Object> attach = map("hostName", "127.0.0.1", "port", target.port,
                     "sourcePaths", List.of(dir.toString()), "timeout", 15000);
             attach.putAll(extra);
             body(channel.request("attach", attach));
             channel.awaitEvent("initialized", 15_000);
-            target.awaitOutput(ready);
         }
 
         /** setBreakpoints for one file; returns the per-breakpoint results. */
@@ -696,7 +697,7 @@ final class EndToEndChecks {
                 try (Target target = new Target(dir)) {
                     Session s = new Session();
                     try {
-                        s.attachOnly(target, dir, "target ready");
+                        s.attachOnly(target, dir);
                         Map<String, Object> bp = list(body(s.channel.request("setBreakpoints", map(
                                 "source", map("path", dir.resolve("Target.java").toString()),
                                 "breakpoints", List.of(map("line", BREAKPOINT_LINE, "condition", "x = 3"))))),
@@ -738,7 +739,7 @@ final class EndToEndChecks {
                 try (Target target = new Target(dir, "Flow")) {
                     Session s = new Session();
                     try {
-                        s.attachOnly(target, dir, "flow ready");
+                        s.attachOnly(target, dir);
                         s.breakpointsIn(dir, "Flow.java", 10);
                         body(s.channel.request("configurationDone", null));
                         target.release();
@@ -775,7 +776,7 @@ final class EndToEndChecks {
                 try (Target target = new Target(dir, "Flow")) {
                     Session s = new Session();
                     try {
-                        s.attachOnly(target, dir, "flow ready");
+                        s.attachOnly(target, dir);
                         body(s.channel.request("setExceptionBreakpoints", map("filters", List.of("caught"))));
                         body(s.channel.request("configurationDone", null));
                         target.release();
@@ -805,7 +806,7 @@ final class EndToEndChecks {
                 try (Target target = new Target(dir, "Flow")) {
                     Session s = new Session();
                     try {
-                        s.attachOnly(target, dir, "flow ready");
+                        s.attachOnly(target, dir);
                         body(s.channel.request("setExceptionBreakpoints", map("filters", List.of("uncaught"))));
                         body(s.channel.request("configurationDone", null));
                         target.release();
@@ -823,7 +824,7 @@ final class EndToEndChecks {
                 try (Target target = new Target(dir, "Flow")) {
                     Session s = new Session();
                     try {
-                        s.attachOnly(target, dir, "flow ready");
+                        s.attachOnly(target, dir);
                         // Late is not loaded yet: nothing can have bound this one.
                         s.breakpointsIn(dir, "Late.java", 4);
                         body(s.channel.request("configurationDone", null));
@@ -845,29 +846,34 @@ final class EndToEndChecks {
                 }
             });
 
-            test("e2e: configurationDone does not resume a stop that was already announced", () -> {
-                // The VM's start-up suspension is released at attach (the VMStart event set),
-                // so the target can reach a breakpoint before configurationDone arrives.
-                // configurationDone used to resume whatever event set was holding the VM --
-                // which was that breakpoint's -- leaving a thread reported stopped but running.
-                try (Target target = new Target(dir, "Flow")) {
+            test("e2e: a suspend=y target is held until configurationDone, even for a slow client", () -> {
+                // A client that takes its time between attach and setBreakpoints -- an
+                // agent deciding where to stop, unlike VS Code's few milliseconds. Line 3
+                // is main's first statement, before anything is printed; released at
+                // attach, the target would be past it, parked in System.in.read().
+                try (Target target = new Target(dir)) {
                     Session s = new Session();
                     try {
-                        s.attachOnly(target, dir, "flow ready");
-                        s.breakpointsIn(dir, "Flow.java", 10);
-                        target.release();
-                        int threadId = intOf(s.awaitStop("breakpoint").get("threadId"));
+                        s.attachOnly(target, dir);
+                        // Long enough for a released JVM to have started and printed.
+                        Thread.sleep(1500);
+                        that(!target.output.contains("target ready"),
+                                "the target ran before configurationDone: " + target.output);
+                        s.breakpointsIn(dir, "Target.java", 3);
                         body(s.channel.request("configurationDone", null));
+                        int threadId = intOf(s.awaitStop("breakpoint").get("threadId"));
                         Map<String, Object> top = s.topFrame(threadId);
-                        eq("Flow.inner", top.get("name"), "still stopped in inner");
-                        eq(10, intOf(top.get("line")), "line");
-                        that(!target.output.contains("flow done 12"), "the target ran on: " + target.output);
+                        eq("Target.main", top.get("name"), "stopped in main");
+                        eq(3, intOf(top.get("line")), "on its first line");
+                        that(!target.output.contains("target ready"), "nothing printed yet: " + target.output);
 
                         body(s.channel.request("continue", map("threadId", threadId)));
+                        target.awaitOutput("target ready");
+                        target.release();
                         s.channel.awaitEvent("terminated", 20_000);
                         body(s.channel.request("disconnect", null));
                         s.joinCleanly();
-                        that(target.output.contains("flow done 12"), "target output: " + target.output);
+                        that(target.output.contains("target done 43"), "target output: " + target.output);
                     } finally {
                         s.channel.closeClient();
                     }

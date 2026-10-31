@@ -173,7 +173,7 @@ final class GroovyEndToEndChecks {
             try (EndToEndChecks.Target target = new EndToEndChecks.Target(classpath, "GTarget")) {
                 EndToEndChecks.Session s = new EndToEndChecks.Session();
                 try {
-                    s.attachOnly(target, dir, "groovy ready", map());
+                    s.attachOnly(target, dir, map());
                     s.breakpointsIn(dir, "GTarget.groovy", HELPER_LINE, AFTER_LINE);
                     body(s.channel.request("configurationDone", null));
                     target.release();
@@ -200,7 +200,7 @@ final class GroovyEndToEndChecks {
             try (EndToEndChecks.Target target = new EndToEndChecks.Target(classpath, "GTarget")) {
                 EndToEndChecks.Session s = new EndToEndChecks.Session();
                 try {
-                    s.attachOnly(target, dir, "groovy ready", map("evaluateTimeoutMs", 1000));
+                    s.attachOnly(target, dir, map("evaluateTimeoutMs", 1000));
                     s.breakpointsIn(dir, "GTarget.groovy", WARM_LINE, CONTENDED_LINE);
                     body(s.channel.request("configurationDone", null));
                     target.release();
@@ -253,7 +253,7 @@ final class GroovyEndToEndChecks {
 
     private static int stopAt(EndToEndChecks.Session s, EndToEndChecks.Target target, Path dir,
                               Map<String, Object> attachExtra, int line) throws Exception {
-        s.attachOnly(target, dir, "groovy ready", attachExtra);
+        s.attachOnly(target, dir, attachExtra);
         s.breakpointsIn(dir, "GTarget.groovy", line);
         body(s.channel.request("configurationDone", null));
         target.release();

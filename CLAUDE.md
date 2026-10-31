@@ -286,10 +286,17 @@ owner 问过。结论是**不要再做一个聊天框**(那是 Copilot 的活),�
    **修法**:`onConfigurationDone` 不再恢复任何东西(那次恢复正常情况下本来就是空操作)。新增确定性的回归检查
    (`configurationDone does not resume a stop that was already announced`:放行目标、等到 `stopped`、再发 `configurationDone`、取栈),
    旧代码上稳定失败,修复后通过。修复后 `verifyProtocol` 连续 20 次全过,满 CPU 负载下 10 次全过。**未验证**:真实 VSCode / Grails 靶子。
-2. **发现,未处理:启动期断点可能会漏。** 设计文档 §7 记的是「attach + `configurationDone` 放行 `suspend=y` 的目标」,实际是 attach
-   时就放行(见上)。所以 `setBreakpoints` 到达之前就执行的代码(例如 `BootStrap`)上的断点可能停不住;MCP 设计稿里「断点必须在
-   `configurationDone` 之前设」的前提也因此不成立。要支持就得把 `VMStart` 事件集挂到 `configurationDone` 再放 —— 会改变调试器行为,
-   待用户决定。**未在 Grails 上验证是否真的会漏。**
+2. ~~**启动期断点可能会漏**~~(2026-10-31 已修)—— 事件循环原来在 attach 时就恢复 `VMStart` 事件集,于是 attach 到
+   `setBreakpoints` 之间执行的代码不会停。**更正此前的说法**:这**不是**「`BootStrap` 断点停不住」—— VS Code 在 attach 后几毫秒内
+   就下断点,主类加载都比它慢(实测:先下断点再等,`main` 第一行照样停住),Grails 的 `BootStrap` 更是几秒后才跑。真正受影响的是
+   **慢客户端**:一个 attach 之后过几秒才下断点的 agent(MCP 入口就是这样),应用会先跑过去。**修法**:`VMStart` 事件集在
+   `configurationDone` 之前**留着不放**(`startSet`,与 `configured` 同受 `startLock` 保护),`configurationDone` 只恢复它。
+   **行为变化(用户同意)**:目标在 `configurationDone` 之前不运行,所以下断点时类往往还没加载,断点先是未验证、类加载时再绑上。
+   测试相应改了:`attachAndHit` / `attachOnly` 不再在下断点前等目标打印 ready;新检查「慢客户端」:attach 后等 1.5 s 才下
+   `main` 第一行的断点,旧代码上目标已经跑过去(检查失败),新代码上停在第 3 行。`verifyProtocol` 67 项连跑 5 次全过;
+   E7 脚本用新 jar 在 `dbgtarget8` 的真实 `bootRun --debug-jvm` 上 24 项全过。**未验证**:真实 VS Code 窗口。
+   **顺带发现(未修)**:`BreakpointBinder` 先扫已加载的类、再建 ClassPrepare 请求;一个类恰好在两步之间加载,断点就永远绑不上
+   (改测试的中间状态里旧代码因此超时过)。启动阶段现在不会再遇到(VM 挂着);运行中的应用理论上仍可能。
 3. **发现,未处理:目标退出后 `disconnect` 可能没有响应。** `run()` 每读完一条请求检查一次 `running`;若处理某条请求期间目标退出,
    循环直接结束,之后的 `disconnect` 不会被读到。只在人为注入延迟时看到;VSCode 对没有响应的 disconnect 有超时。
 

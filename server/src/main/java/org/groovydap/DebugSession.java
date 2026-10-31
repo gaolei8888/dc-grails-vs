@@ -24,6 +24,7 @@ import com.sun.jdi.event.MethodExitEvent;
 import com.sun.jdi.event.StepEvent;
 import com.sun.jdi.event.WatchpointEvent;
 import com.sun.jdi.event.VMDeathEvent;
+import com.sun.jdi.event.VMStartEvent;
 import com.sun.jdi.event.VMDisconnectEvent;
 import com.sun.jdi.request.BreakpointRequest;
 import com.sun.jdi.request.EventRequest;
@@ -138,6 +139,12 @@ public final class DebugSession {
     private volatile ExceptionEvent lastException;
     private volatile boolean running = true;
     private volatile boolean configured;
+    /**
+     * A suspend=y target's start-up suspension, held until configurationDone: the
+     * client sets its breakpoints first, however long that takes. Guarded by startLock.
+     */
+    private EventSet startSet;
+    private final Object startLock = new Object();
     /** Code from an evaluation is running in the target: its events are not stops. */
     private volatile boolean evaluating;
     private TargetEvaluator targetEvaluator;
@@ -349,14 +356,22 @@ public final class DebugSession {
 
     private void onConfigurationDone(Map<String, Object> request) {
         transport.sendResponse(request, null);
-        configured = true;
-        // Nothing to resume. A suspend=y target is already running by now: its
-        // start-up suspension arrives as the VMStart event set, which the event loop
-        // resumes at attach like any set it does not stop on. Resuming here used to
-        // find a breakpoint's event set instead whenever the target reached one
-        // before configurationDone -- or between this response and the resume --
-        // and released it, leaving the client with a "stopped" thread that was
-        // running (an empty stackTrace).
+        // Resume the start-up suspension and nothing else. Resuming "whatever holds
+        // the VM" once found a breakpoint's event set instead and released it,
+        // leaving the client with a "stopped" thread that was running.
+        EventSet start;
+        synchronized (startLock) {
+            configured = true;
+            start = startSet;
+            startSet = null;
+        }
+        if (start != null) {
+            try {
+                start.resume();
+            } catch (VMDisconnectedException e) {
+                onTargetGone();
+            }
+        }
     }
 
     private void onThreads(Map<String, Object> request) {
@@ -1104,6 +1119,19 @@ public final class DebugSession {
                 continue;
             }
 
+            // A suspend=y target stops at its start and reports it as a VMStart set.
+            // Until configurationDone that set stays held, so nothing runs before the
+            // client's breakpoints are in -- VS Code sets them within milliseconds of
+            // attach, an agent driving this may take seconds.
+            if (set.suspendPolicy() != EventRequest.SUSPEND_NONE && isVmStart(set)) {
+                synchronized (startLock) {
+                    if (!configured) {
+                        startSet = set;
+                        continue;
+                    }
+                }
+            }
+
             Runnable announce = null;
             boolean sawBreakpoint = false;
             for (Event event : set) {
@@ -1153,6 +1181,15 @@ public final class DebugSession {
                 }
             }
         }
+    }
+
+    private static boolean isVmStart(EventSet set) {
+        for (Event event : set) {
+            if (event instanceof VMStartEvent) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** @return what to tell the client, or null if this hit is not worth a stop. */
