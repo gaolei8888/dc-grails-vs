@@ -193,7 +193,7 @@ Grails 7.2.3 与 8.0.0 在每个用例里的 file:line 序列**完全一致**,�
 - **macOS / Linux 的进程管理分支从没执行过**(`lsof` / `ps` / `SIGKILL`)。owner 说他来验。
 - **表达式求值**:设计见 `docs/2026-10-26-expression-evaluation-design.md`。**第一阶段(E1)已做**:
   `jdi/Expression.java`,在适配器这一侧读帧求值,不在目标里执行任何代码(见「已修(2026-10-26)」第 4 条)。
-  **第二阶段的 E3 / E4 已做**(`jdi/TargetEvaluator.java`,见「已修(2026-10-26)」第 5 条);E5(条件 / logpoint 执行代码)、E6(扩展设置)、E7(Grails / 真实窗口)未做。
+  **第二阶段的 E3 / E4 / E6 已做**(`jdi/TargetEvaluator.java`,见「已修(2026-10-26)」第 5、6 条);E7 在 Grails 8 上脚本驱动验过,真实窗口未验;E5(条件 / logpoint 执行代码)未做。
 - **预编译 GSP 不存在**:Grails 7.2.3 没有 `compileGsp` 任务,war 里是页面源码(§7.11)。
 - **Watch 里改值(`setExpression`)延后**:合并 origin/dev 时有意没有带入本地的实现(能力不广告);Variables 面板的 `setVariable` 可用。
 - **AI 在线生成尚未实测**：本轮隔离 VS Code 没有可用模型/账号，不能将模拟 provider 算成在线验证。
@@ -324,6 +324,19 @@ owner 问过。结论是**不要再做一个聊天框**(那是 Copilot 的活),�
    只能报错让用户 Continue(曾在靶子里 holder 线程活跃时偶发,约 1/10;靶子已改成其它检查停下时没有第二个线程)。
    超时放弃的求值仍在目标里跑时,事件循环继续放行事件,Continue 之后、它跑完之前别的线程撞上断点不会显示(推断,未测)。
    **未验证**:Grails 靶子、真实 VSCode 窗口(E7);扩展侧还没有把这两个 attach 参数做成设置(E6)。jar 141 KB。
+
+6. **E6:扩展侧设置** —— `grails.debug.evaluate.watchRunsCode`(默认 true)、`grails.debug.evaluate.timeoutMs`(默认 5000),
+   作为 attach 参数 `evaluateWatchRunsCode` / `evaluateTimeoutMs` 交给适配器;三条入口都带上:`launch.json` 的 attach
+   (`resolveDebugConfiguration`)、launch / Debug App 交出去的 attach(`attachConfiguration`)、Attach to Running App。
+   `launch.json` 里显式写的值优先;两个调试类型的 attach / launch 都声明了这两个属性。mock vscode 的测试工具抽到
+   `test/unit/helpers/activate.js`(可注入设置值),新测试 `test/unit/evaluate-settings.test.js` 6 项。README 新增「Expressions」一节。
+   **E7(脚本驱动,2026-10-26)**:新构建的 jar(141016 字节)经 DAP stdio 连 `dbgtarget8`(Grails 8.0.0,JDK 25.0.2),
+   断点在 service 闭包(`$__tt__compute_closure3.doCall:11`)、`$tt__compute:13`、controller `index:9`,**20 项全过**:
+   闭包里捕获变量与 `this`(= service)、`@Transactional` service 的裸方法 `compute(2)`(闭包断点没有触发)、Watch 里的 GString、
+   controller 里注入的 `exampleService.compute(4)`、`params` / `request`、按名字引用应用类、hover 不执行、赋值拒绝、未知名字的报错、
+   求值后帧仍可用、求值期间没有宣布停止、请求最终返回原结果 `{"result":6}`;在应用里执行的每次 33–67 ms。
+   驱动脚本在会话 scratchpad(临时)。**未验证**:Grails 7(没有靶子;Groovy 4 只在 `GroovyEndToEndChecks` 的纯 Groovy 目标上验过)、
+   真实 VSCode 窗口、GORM 动态方法(`dbgtarget8` 没有 domain class)。
 
 ### 已修(2026-10-11)
 
@@ -575,7 +588,7 @@ Grails 项目上验过,但同样没有从 VSCode UI 走过一遍。
 pnpm install
 npm run build:server   # 必须:构建 dist/groovy-dap.jar,否则调试 adapter 起不来
 # F5 启动 Extension Development Host
-pnpm test              # Node 单元测试(23 项,含 mock vscode 的兼容别名 8 项;其中 GSP 的 5 项要 VSCODE_BUILTIN_EXTENSIONS=<VS Code>/Contents/Resources/app/extensions)
+pnpm test              # Node 单元测试(37 项,2026-10-26 加了表达式求值设置 6 项、项目识别 8 项;含 mock vscode 的兼容别名 8 项;其中 GSP 的 5 项要 VSCODE_BUILTIN_EXTENSIONS=<VS Code>/Contents/Resources/app/extensions)
 pnpm test:editor       # 独立 Grails 靶子 + 隔离 VS Code + Playwright(playwright-core 只在这里用,devDependency,不随 vsix 发布)
 pnpm lint              # 0 error / 10 warning(都是 extension.js 里没用的 `err`)
 (cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(67 项,其中 10 项要 Groovy jar:取 Gradle 缓存或 `GROOVY_JARS`,找不到就报 skip;2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e,2026-10-26 加了 configurationDone 竞态的回归检查与表达式求值 E1 的检查);`./gradlew build` 也会跑

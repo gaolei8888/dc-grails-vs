@@ -232,6 +232,8 @@ The application's log goes to an output channel — **Grails - Normal** for Run 
 | `grails.run.args` | `[]` | Extra arguments for `bootRun`. |
 | `grails.debug.adapter` | `groovy` | `groovy` uses the adapter in this extension. `java` hands the session to vscode-java-debug, which cannot bind a breakpoint in a `.groovy` file. |
 | `grails.debug.javaPath` | `""` | The `java` used to run the debug adapter. Defaults to the discovery order above. |
+| `grails.debug.evaluate.watchRunsCode` | `true` | Whether a Watch may run code in the application (see [Expressions](#expressions)). Watches are re-evaluated at every stop, so one with side effects runs again each time. |
+| `grails.debug.evaluate.timeoutMs` | `5000` | How long an expression run in the application may take before the debugger looks for what is blocking it. |
 
 Attach configurations also take `sourcePaths` (roots for resolving stack frames,
 defaulted from the project layout), `stepFilters` (packages to step over),
@@ -290,21 +292,48 @@ The count is of hits that would have stopped, so the second copy Groovy compiles
 of every line does not advance it. A hit count that cannot be read is reported on
 the breakpoint rather than ignored.
 
+## Expressions
+
+Watch, hover, the Debug Console, conditions and logpoint `{...}` all take Groovy
+expressions. What can be answered by **reading** the stopped frame is answered that
+way, with nothing run in the application:
+
+```
+total + 1      a / 8      x > 3 && user != null      user?.name ?: 'anonymous'
+items.size()   name.length()   list.isEmpty()   list[-1]   params.id == '5'
+```
+
+Names from the Grails scope work too: `params.action == 'index'` although `params`
+is not a local of anything on the stack. Decimal literals and `/` follow Groovy
+(`0.1 + 0.2` is `0.3`, `100 / 8` is `12.5`).
+
+What reading cannot answer — other method calls, closures, GORM, string
+interpolation — is **run in the application** with its own Groovy, in the Debug
+Console and (unless `grails.debug.evaluate.watchRunsCode` is off) in Watch:
+
+```
+label.toUpperCase()   items.find { it.active }   Book.countByTitle('x')   "t=${total}"
+```
+
+A bare field or method name means what it means in the source, `this` is the
+stopped object (the enclosing one inside a closure), and application classes can be
+named. While it runs, breakpoints are off, so the evaluation never stops on one.
+**A hover never runs code**, and an assignment is never run (change values in the
+Variables panel).
+
+Running code while the application is stopped can wait for a lock another stopped
+thread holds. After `grails.debug.evaluate.timeoutMs`, that thread alone is resumed
+to free it and the Debug Console says so: **the application is then no longer fully
+paused**. When nothing explains the wait (another stopped thread part-way through
+loading a class does this), the evaluation is reported as stuck with where it is;
+Continue lets it finish.
+
 ## Conditions
 
-The **Condition** box takes a comparison:
-
-```
-params.id == '5'      i > 3      user.name != null      w.count <= limit
-```
-
-Each side is a path or a literal — the same reading a hover does — so names from
-the Grails scope work here as well: `params.action == 'index'` is a condition
-although `params` is not a local of anything on the stack.
-
-`==` compares by value, the way Groovy's does. Anything that needs an expression
-compiled and run inside the application — a call, arithmetic, a closure — is
-reported on the breakpoint, and **that breakpoint then stops every time**. A
+The **Condition** box takes an expression, read as described above: comparisons,
+`&&` / `||` / `!`, arithmetic, `size()` and the like. Conditions do not run code in
+the application yet. One that would need to — a call, a closure — is reported on the
+breakpoint when it is set, and **that breakpoint then stops every time**. A
 condition quietly treated as false would be a breakpoint that never fires, which
 reads as a broken debugger rather than as a condition to rewrite.
 
@@ -390,14 +419,15 @@ environment overrides and test coverage.
   the closure to stop on every iteration. Step Into relies on `sourcePaths` being the
   project's source roots (the extension fills these in): with the application folder
   itself as the only root, Step Into does not enter calls.
-- **Watch, hover, the Debug Console, logpoints and conditions read variable paths
-  only** (`a.b.c`, `list[0]`, `map['k']`); nothing is run in the application, and
-  `list.size()` is refused by name, with the reason. General expressions are not
-  implemented.
+- **Conditions and logpoints only read** (see [Expressions](#expressions)); an
+  expression there that would need code run in the application is refused, with the
+  reason. Watch and the Debug Console run such expressions; a hover never does.
+- **Comparing two different objects with `==` is refused** when reading (it would
+  run `equals()`); in the Debug Console it runs.
 - **Simple variable values can be changed in the Variables panel**: numbers,
   `true` / `false`, characters, strings and `null`, written as literals. A number
   put into a boxed or `Object` slot is made by running `valueOf` of one of the JDK
-  box classes in the application (the only code the debugger runs there). Not
+  box classes in the application. Not
   supported: objects and collections. **Editing from Watch (`setExpression`) is
   deferred.** Changing a value was seen working in a real VS Code window with the
   earlier adapter; which request VS Code sends for it is not known.

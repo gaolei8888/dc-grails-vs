@@ -147,6 +147,14 @@
                 },
                 "description": "Roots to resolve stack frames against. Defaults to the Grails artefact directories of projectDir.",
                 "default": []
+              },
+              "evaluateWatchRunsCode": {
+                "type": "boolean",
+                "description": "Whether a Watch may run code in the application. Defaults to the grails.debug.evaluate.watchRunsCode setting."
+              },
+              "evaluateTimeoutMs": {
+                "type": "number",
+                "description": "How long (ms) an expression run in the application may take. Defaults to the grails.debug.evaluate.timeoutMs setting."
               }
             }
           },
@@ -177,6 +185,14 @@
                 },
                 "description": "Roots to resolve stack frames against. Defaults to the Grails artefact directories of the workspace folder.",
                 "default": []
+              },
+              "evaluateWatchRunsCode": {
+                "type": "boolean",
+                "description": "Whether a Watch may run code in the application. Defaults to the grails.debug.evaluate.watchRunsCode setting."
+              },
+              "evaluateTimeoutMs": {
+                "type": "number",
+                "description": "How long (ms) an expression run in the application may take. Defaults to the grails.debug.evaluate.timeoutMs setting."
               }
             }
           }
@@ -261,6 +277,14 @@
                 },
                 "description": "Roots to resolve stack frames against. Defaults to the Grails artefact directories of projectDir.",
                 "default": []
+              },
+              "evaluateWatchRunsCode": {
+                "type": "boolean",
+                "description": "Whether a Watch may run code in the application. Defaults to the grails.debug.evaluate.watchRunsCode setting."
+              },
+              "evaluateTimeoutMs": {
+                "type": "number",
+                "description": "How long (ms) an expression run in the application may take. Defaults to the grails.debug.evaluate.timeoutMs setting."
               }
             }
           },
@@ -291,6 +315,14 @@
                 },
                 "description": "Roots to resolve stack frames against. Defaults to the Grails artefact directories of the workspace folder.",
                 "default": []
+              },
+              "evaluateWatchRunsCode": {
+                "type": "boolean",
+                "description": "Whether a Watch may run code in the application. Defaults to the grails.debug.evaluate.watchRunsCode setting."
+              },
+              "evaluateTimeoutMs": {
+                "type": "number",
+                "description": "How long (ms) an expression run in the application may take. Defaults to the grails.debug.evaluate.timeoutMs setting."
               }
             }
           }
@@ -343,6 +375,17 @@
           "type": "string",
           "default": "",
           "description": "java executable used to run the Groovy debug adapter (Java 17 or later, with the jdk.jdi module). When empty, a JDK is looked for: JAVA_HOME (also in grails.run.env), macOS java_home, SDKMAN, the usual install directories, then PATH. The same search supplies JAVA_HOME to the app's build when VS Code was started without one (from the Dock, say)."
+        },
+        "grails.debug.evaluate.watchRunsCode": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Whether a **Watch** expression may run code in the application when it cannot be answered by reading variables (calls, closures, GORM). Watches are re-evaluated at every stop, so an expression with side effects runs again each time. The **Debug Console** always may run code; a **hover** never does."
+        },
+        "grails.debug.evaluate.timeoutMs": {
+          "type": "number",
+          "default": 5000,
+          "minimum": 500,
+          "markdownDescription": "How long (ms) an expression run in the application may take. After that, if it is waiting for a lock another stopped thread holds, that thread alone is resumed to free it -- and the application is then no longer fully paused; otherwise the evaluation is reported as stuck and **Continue** lets it finish."
         }
       }
     },

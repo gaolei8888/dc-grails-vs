@@ -817,16 +817,32 @@ function makeAdapterFactory(context) {
   };
 }
 
+/**
+ * grails.debug.evaluate.* as the adapter's attach arguments, unless `from` -- the
+ * launch.json entry -- sets them itself. Whether a watch may run code in the app
+ * (the Debug Console always may, a hover never does), and how long an evaluation
+ * may take before the adapter looks for what is blocking it.
+ */
+function withEvaluationSettings(config, from) {
+  const source = from || config;
+  const settings = vscode.workspace.getConfiguration('grails.debug.evaluate');
+  config.evaluateWatchRunsCode = source.evaluateWatchRunsCode !== undefined
+    ? source.evaluateWatchRunsCode : settings.get('watchRunsCode', true);
+  config.evaluateTimeoutMs = source.evaluateTimeoutMs !== undefined
+    ? source.evaluateTimeoutMs : settings.get('timeoutMs', 5000);
+  return config;
+}
+
 /** The attach session a debug session is made of, whoever started the JVM. */
-function attachConfiguration(root, port, type, name, sourcePaths) {
-  return {
+function attachConfiguration(root, port, type, name, sourcePaths, from) {
+  return withEvaluationSettings({
     name,
     type,
     request: 'attach',
     hostName: 'localhost',
     port,
     sourcePaths: sourcePaths || defaultSourcePaths(root)
-  };
+  }, from);
 }
 
 /**
@@ -961,7 +977,7 @@ async function startForLaunch(folder, config) {
       return undefined;
     }
     vscode.window.showInformationMessage('Attaching to the Grails debug process that is already running.');
-    return attachConfiguration(root, gradleDebugPort, DEBUG_TYPE, config.name, config.sourcePaths);
+    return attachConfiguration(root, gradleDebugPort, DEBUG_TYPE, config.name, config.sourcePaths, config);
   }
 
   const result = await launchDebuggee({
@@ -987,7 +1003,7 @@ async function startForLaunch(folder, config) {
     return undefined;
   }
   launchedPort = result.port;
-  return attachConfiguration(root, result.port, DEBUG_TYPE, config.name, config.sourcePaths);
+  return attachConfiguration(root, result.port, DEBUG_TYPE, config.name, config.sourcePaths, config);
 }
 
 /** Fills in the parts of a launch.json entry a user should not have to write. */
@@ -1010,6 +1026,9 @@ const groovyConfigurationProvider = {
     }
     if (config.request !== 'launch' && !config.sourcePaths && folder) {
       config.sourcePaths = defaultSourcePaths(folder.uri.fsPath);
+    }
+    if (config.request !== 'launch') {
+      withEvaluationSettings(config);
     }
     return config;
   },
@@ -1735,14 +1754,15 @@ function activate(context) {
     const log = outputChannel('Grails - Debug');
     log.appendLine(`[grails] attaching to ${hostName}:${port}`);
     try {
-      const started = await vscode.debug.startDebugging(vscode.workspace.workspaceFolders[0], {
-        name: `Attach to ${hostName}:${port}`,
-        type: DEBUG_TYPE,
-        request: 'attach',
-        hostName,
-        port,
-        sourcePaths: defaultSourcePaths(workspaceFolder)
-      });
+      const started = await vscode.debug.startDebugging(vscode.workspace.workspaceFolders[0],
+        withEvaluationSettings({
+          name: `Attach to ${hostName}:${port}`,
+          type: DEBUG_TYPE,
+          request: 'attach',
+          hostName,
+          port,
+          sourcePaths: defaultSourcePaths(workspaceFolder)
+        }));
       if (!started) {
         log.appendLine('[grails] startDebugging returned false -- no session');
         vscode.window.showErrorMessage(
@@ -2029,6 +2049,7 @@ module.exports = {
   activate,
   deactivate,
   // exported for test/unit
+  attachConfiguration,
   findGrailsProjectDir,
   looksLikeGrailsProject,
   gradleMajorVersion,

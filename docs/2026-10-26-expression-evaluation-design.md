@@ -192,8 +192,8 @@ A 能答的就不进目标 VM,省一次编译、也少一次风险。
 | E3 | 第二阶段求值器(B):`Binding` 构造、classLoader、调用、异常、帧失效 | E0 的结论 | **已做**(`jdi/TargetEvaluator.java`;另:闭包帧的捕获变量在闭包对象的字段里,要一并放进 `Binding`;纯 Groovy 程序里 `GroovyShell` 未加载,经 `Class.forName` 加载) |
 | E4 | 超时 / 卡死的出路;求值期间停用断点 | E0 的结论 | **已做**(恢复持锁线程;**新发现**:也可能被正在加载类的停住线程挡住,那不是 Java 锁,只能报错让用户 Continue) |
 | E5 | 条件 / logpoint 走 B;编译缓存 | E3 |
-| E6 | 扩展侧设置(`grails.debug.evaluate.*`)、README、`CLAUDE.md` | E3 |
-| E7 | Grails 7 / 8 靶子与真实窗口验证 | E3–E6 |
+| E6 | 扩展侧设置(`grails.debug.evaluate.*`)、README、`CLAUDE.md` | E3 | **已做** |
+| E7 | Grails 7 / 8 靶子与真实窗口验证 | E3–E6 | Grails 8 脚本驱动 20 项通过;Grails 7、真实窗口未做 |
 
 **建议先做 E0 和 E1。** E1 不依赖任何未验证的东西,做完就能发;E0 决定第二阶段能不能按这个形状做。
 
