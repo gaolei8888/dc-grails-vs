@@ -398,6 +398,39 @@ opens the local exception context with setup guidance. Cancel the progress
 notification to stop a request; continuing or stepping the debugger also cancels
 it. Explanations suggest changes but do not edit files or execute application code.
 
+## For coding agents (MCP)
+
+The same debugger is an MCP server, so an agent such as Claude Code can debug a
+running Grails app itself: attach, set breakpoints, send a request, wait for the
+stop, read the stack and variables, evaluate, step and continue.
+
+```bash
+claude mcp add --transport stdio --scope project groovy-debug -- \
+  java --add-modules jdk.jdi -jar <path to>/groovy-dap.jar --mcp --workspace "$PWD"
+```
+
+`groovy-dap.jar` is in the extension's install folder
+(`~/.vscode/extensions/gaolei8888.grails-gradle-extension-<version>/dist/`) or in
+`dist/` of a build of this repository. Options:
+
+| Option | Default | |
+|---|---|---|
+| `--allow-port N` | `5005` | A JDWP port `attach` may use; repeat for more. |
+| `--allow-run-code` | off | Let `evaluate` run code in the app (calls, closures, GORM). Off, it only reads. |
+| `--workspace DIR` | current directory | The project: relative paths and default source roots. |
+
+Tools: `attach` (with `resume: false` the app is held at its start until
+`continue`, so start-up code can be stopped in too), `set_breakpoints`,
+`trigger_http` (sends the request in the background; a stopped app never answers a
+plain curl), `wait_for_stop`, `stack`, `variables`, `evaluate`, `continue`, `step`,
+`status`, `detach`. Only this machine can be attached to, and HTTP requests go to
+this machine only. Start the app with `./gradlew bootRun --debug-jvm`; a VS Code
+debug session on the same JVM cannot run at the same time (JDWP serves one
+debugger).
+
+Not yet: masking passwords and tokens in what is read, an automatic continue after
+a long stop, and pausing only the stopped thread.
+
 ## Development and tests
 
 Run `pnpm install`, `npm run build:server`, `pnpm test`, and `pnpm lint`.

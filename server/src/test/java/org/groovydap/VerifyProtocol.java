@@ -18,6 +18,7 @@ public final class VerifyProtocol {
         EndToEndChecks.run();
         System.out.println("end-to-end checks against a Groovy target (code run in the target)");
         GroovyEndToEndChecks.run();
+        McpChecks.run();
 
         int failed = Check.failures().size();
         System.out.println();

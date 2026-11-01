@@ -276,6 +276,16 @@ owner 问过。结论是**不要再做一个聊天框**(那是 Copilot 的活),�
 
 ## 已知缺陷
 
+### 已做(2026-10-31):调试器的 MCP 入口(T3.1 / T3.2)
+
+`java --add-modules jdk.jdi -jar dist/groovy-dap.jar --mcp [--allow-port N]... [--allow-run-code] [--workspace DIR]` ——
+给编程智能体用的 MCP(stdio)服务,11 个工具,进程内驱动**不改动的** `DebugSession`。实现、与设计稿的差异、验证见
+`docs/2026-10-11-ai-facing-mcp-design.md` §11(用户定下:先做独立 MCP,不做 VS Code 注册)。要点:`attach` 的 `resume: false`
+把应用挂在启动处,下完断点 `continue` 才放行;`evaluate` 默认只读(按 hover 走),`--allow-run-code` 才在应用里执行;只连本机、
+端口白名单、HTTP 只发本机。`verifyProtocol` 72 项(含 `McpChecks` 5 项);打包 jar 经真实 stdio 驱动 `dbgtarget8` 两种模式各
+15 项全过。jar 170 KB。**未做**(T3.3):脱敏、看门狗、只挂起命中线程;(T3.5)扩展里的「复制 MCP 配置命令」。
+**未验证**:接进 Claude Code 由 agent 真用。README 有「For coding agents (MCP)」一节。
+
 ### 已修(2026-10-26)
 
 1. ~~**`configurationDone` 放掉刚宣布的断点停止**~~ —— 现象:收到 `stopped`,但 `stackTrace` 是空的(线程其实在跑)。
@@ -598,7 +608,7 @@ npm run build:server   # 必须:构建 dist/groovy-dap.jar,否则调试 adapter 
 pnpm test              # Node 单元测试(37 项,2026-10-26 加了表达式求值设置 6 项、项目识别 8 项;含 mock vscode 的兼容别名 8 项;其中 GSP 的 5 项要 VSCODE_BUILTIN_EXTENSIONS=<VS Code>/Contents/Resources/app/extensions)
 pnpm test:editor       # 独立 Grails 靶子 + 隔离 VS Code + Playwright(playwright-core 只在这里用,devDependency,不随 vsix 发布)
 pnpm lint              # 0 error / 10 warning(都是 extension.js 里没用的 `err`)
-(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(67 项,其中 10 项要 Groovy jar:取 Gradle 缓存或 `GROOVY_JARS`,找不到就报 skip;2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e,2026-10-26 加了 configurationDone 竞态的回归检查与表达式求值 E1 的检查);`./gradlew build` 也会跑
+(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(72 项,其中 10 项要 Groovy jar:取 Gradle 缓存或 `GROOVY_JARS`,找不到就报 skip;2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e,2026-10-26 加了 configurationDone 竞态的回归检查与表达式求值 E1 的检查);`./gradlew build` 也会跑
 ```
 
 装到真实 VSCode 里试(不是 F5 那个 Extension Development Host,两者是两份代码):

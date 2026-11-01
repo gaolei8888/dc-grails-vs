@@ -1,0 +1,298 @@
+package org.groovydap;
+
+import static org.groovydap.Check.eq;
+import static org.groovydap.Check.test;
+import static org.groovydap.Check.that;
+
+import org.groovydap.dap.Json;
+import org.groovydap.mcp.McpServer;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
+
+/**
+ * The MCP entry point ({@code --mcp}): JSON-RPC framing, the tool list, and a whole
+ * agent session against a real JVM serving HTTP -- attach without releasing it,
+ * set a breakpoint, release, send a request, wait for the stop, look, step, go on.
+ */
+final class McpChecks {
+
+    private static final String[] TARGET = {
+        "import com.sun.net.httpserver.HttpServer;",                                    // 1
+        "import java.net.InetSocketAddress;",                                           // 2
+        "public class HttpTarget {",                                                    // 3
+        "    static int compute(int n) {",                                              // 4
+        "        int doubled = n * 2;",                                                 // 5 BREAKPOINT
+        "        return doubled + 1;",                                                  // 6
+        "    }",                                                                        // 7
+        "    public static void main(String[] args) throws Exception {",                // 8
+        "        HttpServer server = HttpServer.create(new InetSocketAddress(\"127.0.0.1\", 0), 0);", // 9
+        "        server.createContext(\"/compute\", exchange -> {",                     // 10
+        "            int n = Integer.parseInt(exchange.getRequestURI().getQuery().substring(2));", // 11
+        "            byte[] body = (\"result=\" + compute(n)).getBytes();",             // 12
+        "            exchange.sendResponseHeaders(200, body.length);",                  // 13
+        "            exchange.getResponseBody().write(body);",                          // 14
+        "            exchange.close();",                                                // 15
+        "        });",                                                                  // 16
+        "        server.start();",                                                      // 17
+        "        System.out.println(\"http port \" + server.getAddress().getPort());",  // 18
+        "    }",                                                                        // 19
+        "}",
+    };
+
+    private McpChecks() {
+    }
+
+    /** One MCP client: lines in, lines out, matched by id. */
+    private static final class Client {
+        final McpServer server;
+        final BlockingQueue<Map<String, Object>> out = new LinkedBlockingQueue<>();
+        final AtomicInteger ids = new AtomicInteger(1);
+
+        Client(McpServer server) {
+            this.server = server;
+        }
+
+        void send(String line) {
+            server.handleLine(line, reply -> out.add(Json.parseObject(reply)));
+        }
+
+        Map<String, Object> rpc(String method, Map<String, Object> params) throws Exception {
+            int id = ids.getAndIncrement();
+            Map<String, Object> message = new LinkedHashMap<>();
+            message.put("jsonrpc", "2.0");
+            message.put("id", id);
+            message.put("method", method);
+            if (params != null) {
+                message.put("params", params);
+            }
+            send(Json.write(message));
+            long deadline = System.currentTimeMillis() + 70_000;
+            while (System.currentTimeMillis() < deadline) {
+                Map<String, Object> reply = out.poll(100, TimeUnit.MILLISECONDS);
+                if (reply != null && Integer.valueOf(id).equals(intOrNull(reply.get("id")))) {
+                    return reply;
+                }
+                if (reply != null) {
+                    out.add(reply); // someone else's; keep it
+                    Thread.sleep(5);
+                }
+            }
+            throw new AssertionError("no reply to " + method);
+        }
+
+        /** tools/call; the structured result, or the error text prefixed "ERROR: ". */
+        @SuppressWarnings("unchecked")
+        Map<String, Object> call(String tool, Object... kv) throws Exception {
+            Map<String, Object> reply = rpc("tools/call",
+                    EndToEndChecks.map("name", tool, "arguments", EndToEndChecks.map(kv)));
+            that(reply.get("error") == null, tool + ": protocol error " + reply);
+            Map<String, Object> result = (Map<String, Object>) reply.get("result");
+            if (Boolean.TRUE.equals(result.get("isError"))) {
+                List<Map<String, Object>> content = (List<Map<String, Object>>) result.get("content");
+                return EndToEndChecks.map("error", String.valueOf(content.get(0).get("text")));
+            }
+            return (Map<String, Object>) result.get("structuredContent");
+        }
+    }
+
+    private static Integer intOrNull(Object o) {
+        return o instanceof Number ? ((Number) o).intValue() : null;
+    }
+
+    @SuppressWarnings("unchecked")
+    static void run() {
+        System.out.println("mcp checks");
+
+        test("mcp: initialize echoes the protocol version and says what the server is", () -> {
+            Client c = new Client(new McpServer(Set.of(5005), false, Path.of(".")));
+            Map<String, Object> init = c.rpc("initialize", EndToEndChecks.map(
+                    "protocolVersion", "2025-06-18", "capabilities", EndToEndChecks.map(),
+                    "clientInfo", EndToEndChecks.map("name", "check", "version", "1")));
+            Map<String, Object> result = (Map<String, Object>) init.get("result");
+            eq("2025-06-18", result.get("protocolVersion"), "version echoed");
+            that(((Map<String, Object>) result.get("capabilities")).containsKey("tools"), "tools capability");
+            that(String.valueOf(result.get("instructions")).contains("bootRun --debug-jvm"),
+                    "instructions say how to start the app");
+            eq("2.0", init.get("jsonrpc"), "jsonrpc");
+        });
+
+        test("mcp: tools/list -- the tools, schemas, and read-only hints on the reading ones", () -> {
+            Client c = new Client(new McpServer(Set.of(5005), false, Path.of(".")));
+            Map<String, Object> list = (Map<String, Object>) c.rpc("tools/list", null).get("result");
+            Map<String, Map<String, Object>> byName = new LinkedHashMap<>();
+            for (Map<String, Object> tool : (List<Map<String, Object>>) list.get("tools")) {
+                byName.put(String.valueOf(tool.get("name")), tool);
+                that(tool.get("inputSchema") instanceof Map, tool.get("name") + " has a schema");
+                that(String.valueOf(tool.get("description")).length() > 20, tool.get("name") + " is described");
+            }
+            eq(List.of("attach", "set_breakpoints", "trigger_http", "wait_for_stop", "stack", "variables",
+                    "evaluate", "continue", "step", "status", "detach"), List.copyOf(byName.keySet()), "tools");
+            for (String reading : List.of("wait_for_stop", "stack", "variables", "evaluate", "status")) {
+                Map<String, Object> ann = (Map<String, Object>) byName.get(reading).get("annotations");
+                eq(Boolean.TRUE, ann.get("readOnlyHint"), reading + " is read-only");
+            }
+            Map<String, Object> ann = (Map<String, Object>) byName.get("continue").get("annotations");
+            that(!Boolean.TRUE.equals(ann.get("readOnlyHint")), "continue is not read-only");
+        });
+
+        test("mcp: protocol edges -- unknown method, notification, bad JSON, unknown tool", () -> {
+            Client c = new Client(new McpServer(Set.of(5005), false, Path.of(".")));
+            Map<String, Object> unknown = c.rpc("nope/nothing", null);
+            eq(-32601, intOrNull(((Map<String, Object>) unknown.get("error")).get("code")), "method not found");
+            c.send("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+            c.send("{not json");
+            Map<String, Object> bad = c.out.poll(5, TimeUnit.SECONDS);
+            that(bad != null && bad.get("error") != null, "a parse error is answered: " + bad);
+            eq(-32700, intOrNull(((Map<String, Object>) bad.get("error")).get("code")), "parse error code");
+            that(c.out.poll(300, TimeUnit.MILLISECONDS) == null, "the notification got no reply");
+            that(String.valueOf(c.call("no_such_tool").get("error")).contains("no_such_tool"), "unknown tool");
+            that(c.rpc("ping", null).get("result") != null, "ping answered");
+        });
+
+        test("mcp: attach refuses a remote host and a port that is not allowed", () -> {
+            Client c = new Client(new McpServer(Set.of(5005), false, Path.of(".")));
+            that(String.valueOf(c.call("attach", "host", "example.com", "port", 5005).get("error"))
+                    .contains("only this machine"), "remote host refused");
+            that(String.valueOf(c.call("attach", "port", 6006).get("error"))
+                    .contains("not an allowed port"), "port refused");
+            that(String.valueOf(c.call("stack").get("error")).contains("not attached"), "nothing attached yet");
+        });
+
+        Path dir;
+        try {
+            dir = compile();
+        } catch (Exception e) {
+            test("mcp: compile the HTTP target", () -> {
+                throw e;
+            });
+            return;
+        }
+        try {
+            test("mcp: an agent session -- attach held, break, request, stop, look, step, continue, detach", () -> {
+                try (EndToEndChecks.Target target = new EndToEndChecks.Target(dir, "HttpTarget")) {
+                    Client c = new Client(new McpServer(Set.of(target.port), false, dir));
+                    Map<String, Object> attached = c.call("attach", "port", target.port, "resume", false,
+                            "sourcePaths", List.of(dir.toString()));
+                    eq(null, attached.get("error"), "attach: " + attached);
+                    eq(Boolean.FALSE, attached.get("running"), "held at its start");
+                    Thread.sleep(1000);
+                    that(target.output.stream().noneMatch(l -> l.startsWith("http port")),
+                            "the target has not run: " + target.output);
+
+                    Map<String, Object> bps = c.call("set_breakpoints",
+                            "file", dir.resolve("HttpTarget.java").toString(), "lines", List.of(5));
+                    eq(5, intOrNull(((List<Map<String, Object>>) bps.get("breakpoints")).get(0).get("line")),
+                            "breakpoint line: " + bps);
+                    eq(Boolean.TRUE, c.call("continue").get("running"), "released");
+                    int http = httpPort(target);
+
+                    String requestId = String.valueOf(c.call("trigger_http", "port", http,
+                            "path", "/compute?n=21").get("requestId"));
+                    Map<String, Object> stop = c.call("wait_for_stop", "timeoutMs", 20000);
+                    eq("stopped", stop.get("status"), "stopped: " + stop);
+                    eq("breakpoint", stop.get("reason"), "reason");
+                    Map<String, Object> top = (Map<String, Object>) stop.get("top");
+                    eq(5, intOrNull(top.get("line")), "top line");
+                    eq("HttpTarget.compute", top.get("frame"), "top frame");
+                    int stopId = intOrNull(stop.get("stopId"));
+
+                    List<Map<String, Object>> frames = (List<Map<String, Object>>) c.call("stack").get("frames");
+                    eq("HttpTarget.compute", frames.get(0).get("name"), "stack");
+                    that(String.valueOf(frames.get(0).get("file")).endsWith("HttpTarget.java"), "file");
+
+                    List<Map<String, Object>> vars = (List<Map<String, Object>>) c.call("variables").get("vars");
+                    eq("21", EndToEndChecks.named(vars, "n").get("value"), "n");
+                    List<Map<String, Object>> exchange = (List<Map<String, Object>>) c.call("variables",
+                            "frameIndex", 1, "path", "exchange").get("vars");
+                    that(exchange != null && !exchange.isEmpty(), "a path in a caller's frame expands: " + exchange);
+
+                    eq("42", c.call("evaluate", "expression", "n * 2").get("result"), "evaluate");
+                    that(String.valueOf(c.call("evaluate", "expression", "Integer.toString(n)").get("error"))
+                            .startsWith("method calls are not supported"), "no code is run unless allowed");
+
+                    Map<String, Object> stepped = c.call("step", "kind", "over");
+                    eq("stopped", stepped.get("status"), "the step stopped: " + stepped);
+                    eq(6, intOrNull(((Map<String, Object>) stepped.get("top")).get("line")), "next line");
+                    that(String.valueOf(c.call("continue", "stopId", stopId).get("error")).contains("stale"),
+                            "an old stopId is refused");
+                    eq(Boolean.TRUE, c.call("continue", "stopId", intOrNull(stepped.get("stopId")))
+                            .get("running"), "continued");
+
+                    Map<String, Object> done = null;
+                    for (int i = 0; i < 100; i++) {
+                        Map<String, Object> status = c.call("status");
+                        for (Map<String, Object> h : (List<Map<String, Object>>) status.get("http")) {
+                            if (requestId.equals(String.valueOf(h.get("requestId"))) && h.get("status") != null) {
+                                done = h;
+                            }
+                        }
+                        if (done != null) {
+                            break;
+                        }
+                        Thread.sleep(100);
+                    }
+                    that(done != null, "the request finished");
+                    eq(200, intOrNull(done.get("status")), "http status");
+                    eq("result=43", done.get("body"), "http body");
+
+                    eq("running_timeout", c.call("wait_for_stop", "timeoutMs", 300).get("status"),
+                            "nothing more to stop at");
+                    eq(Boolean.TRUE, c.call("detach").get("detached"), "detached");
+                    eq(Boolean.FALSE, c.call("status").get("attached"), "status after detach");
+                }
+            });
+        } finally {
+            delete(dir);
+        }
+    }
+
+    private static int httpPort(EndToEndChecks.Target target) throws Exception {
+        long deadline = System.currentTimeMillis() + 20_000;
+        while (System.currentTimeMillis() < deadline) {
+            synchronized (target.output) {
+                for (String line : target.output) {
+                    if (line.startsWith("http port ")) {
+                        return Integer.parseInt(line.substring("http port ".length()).trim());
+                    }
+                }
+            }
+            Thread.sleep(50);
+        }
+        throw new AssertionError("the target never started its HTTP server: " + target.output);
+    }
+
+    private static Path compile() throws Exception {
+        Path dir = Files.createTempDirectory("groovydap-mcp");
+        Path src = dir.resolve("HttpTarget.java");
+        Files.write(src, String.join("\n", TARGET).getBytes(StandardCharsets.UTF_8));
+        String javac = Path.of(System.getProperty("java.home"), "bin", "javac").toString();
+        Process p = new ProcessBuilder(javac, "-g", "-d", dir.toString(), src.toString())
+                .redirectErrorStream(true).start();
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        if (!p.waitFor(60, TimeUnit.SECONDS) || p.exitValue() != 0) {
+            throw new AssertionError("javac failed: " + out);
+        }
+        return dir;
+    }
+
+    private static void delete(Path dir) {
+        try (Stream<Path> walk = Files.walk(dir)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+        } catch (IOException ignored) {
+            // temp dir
+        }
+    }
+}
