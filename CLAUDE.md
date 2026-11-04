@@ -284,7 +284,26 @@ owner 问过。结论是**不要再做一个聊天框**(那是 Copilot 的活),�
 把应用挂在启动处,下完断点 `continue` 才放行;`evaluate` 默认只读(按 hover 走),`--allow-run-code` 才在应用里执行;只连本机、
 端口白名单、HTTP 只发本机。`verifyProtocol` 72 项(含 `McpChecks` 5 项);打包 jar 经真实 stdio 驱动 `dbgtarget8` 两种模式各
 15 项全过。jar 170 KB。**未做**(T3.3):脱敏、看门狗、只挂起命中线程;(T3.5)扩展里的「复制 MCP 配置命令」。
-**未验证**:接进 Claude Code 由 agent 真用。README 有「For coding agents (MCP)」一节。
+README 有「For coding agents (MCP)」一节。
+
+**接入测试(2026-11-01)**:靶子副本 `~/Documents/work/dc/dc-grails-vs-target/mcptarget`(`dbgtarget8` 加一个埋好的定价 bug:
+BootStrap `loadDiscounts(GOLD: '0.20')` 存的是 String 键,`PricingService.priceFor` 用枚举 `Tier.GOLD` 查,`?: 0` 把折扣吞成 0;
+`GET /price?customer=vip-ann&amount=100` 返回 100 而不是 80)。在该目录 `claude mcp add --scope project groovy-debug -- java ... --mcp
+--workspace <dir>` 写了 `.mcp.json`;用 `claude -p --mcp-config .mcp.json --strict-mcp-config`(只给 MCP、`./gradlew`、读文件,禁 Edit/Write)
+起一个不知道答案的 agent。**第一次**(提交 ce2d03d 的 jar):根因找对,34 轮、69 s、$0.44,但绕了路 —— `BigDecimal` / 枚举只显示
+`(id=…)`、map 条目看不出键的类型(靠猜 `this.discounts.head.key`)、`discounts[tier]` 只报 "cannot index"。**修了这三条**(见下)后
+**第二次**:25 轮、$0.41,`variables` 里 `keyType: java.lang.String` 加 `evaluate discounts[tier]` → `null` 直接给出答案,没有绕路。
+两次都由 agent 自己起 `bootRun --debug-jvm`、`attach(resume:false)` 停住启动代码、`trigger_http` + `wait_for_stop`、`detach`。
+**它报的剩余摩擦(未修)**:一个断点行同时绑在方法和闭包上,启动期的第二次停住被误当成请求触发的(每次停住可带上「是否来自某个
+`trigger_http`」);应用没起好就 `trigger_http`,请求挂了约 15 s(可以报端口还没监听);`continue` 带 `waitMs` 时裸返回
+`running_timeout` 像失败;`attach` 不等端口(第一次是应用起得快、碰巧赶上)。Bash 沙箱拒绝 `&` / 重定向是 agent 那边的权限,不是我们的。
+
+**这次的修改**(`verifyProtocol` 73 项,连跑 3 次全过;新 e2e 靶子 `Prices`):`BigDecimal`(含超出 long 的,读 `intVal`)、`BigInteger`
+(`signum` + `mag`)、枚举(`java.lang.Enum.name`)按值显示,读字段不调用;`BigDecimal` / `BigInteger` 是叶子(不再能展开内部字段)。
+map 条目多一个 `keyType`(DAP variable 的额外字段,MCP `variables` 透传);非 String 键的名字带类型,如 `STANDARD (Prices.Tier)`、
+`7 (Integer)`,String 键仍是裸名(`params` 不变)。`map[key]` 的键是枚举 / 装箱值 / int 字面量时遍历条目比较(这几类的 `equals`
+不用跑就知道),**找不到返回 `null`**(与 Groovy 一致);其它对象键拒绝并说明要跑 `equals()` / `hashCode()`(可执行,
+`--allow-run-code` / Debug Console 会转给 `TargetEvaluator`)。字符串键的行为没变(找不到仍报错)。**未验证**:真实 VS Code 窗口里的显示。
 
 ### 已修(2026-10-26)
 
@@ -319,8 +338,8 @@ owner 问过。结论是**不要再做一个聊天框**(那是 Copilot 的活),�
    (那要跑 `equals()`)、对象参与运算。替换了 `onEvaluate`、条件断点(**`Condition` 已删**,条件写错时下断点就在
    断点 message 里说明原因)、logpoint 的 `{…}`。`PathEvaluator` 只剩 `resolveRoot` / `step`。
    **行为变化**:原来对象与字面量的 `==` 一律按身份比较(于是 `status == 'ACTIVE'` 对枚举永远是 false),现在报「需要执行
-   `equals()`」,条件断点因此会停并在 Debug Console 说明。**已知限制**:`BigDecimal` 只读得出放得进 long 的;GString、
-   `asBoolean()` 重写看不到(普通对象一律算 true);整数键的 map 仍读不了。**验证**:`verifyProtocol` 57 项(假帧单元 + 纯 Java
+   `equals()`」,条件断点因此会停并在 Debug Console 说明。**已知限制**:GString、
+   `asBoolean()` 重写看不到(普通对象一律算 true)。(`BigDecimal` 超出 long、整数键的 map 两条限制 2026-11-01 已去掉,见「已做(2026-10-31)」后的接入测试一段。)**验证**:`verifyProtocol` 57 项(假帧单元 + 纯 Java
    目标 e2e:Watch `x + 2`、`s.length()`、`list.size()`、`&&` 条件、logpoint `{x + 1}`、条件写错时的 message)。
    **未验证**:Grails 靶子、真实 VSCode 窗口。jar 从 101 KB 涨到 127 KB。
 
@@ -405,7 +424,7 @@ Grails 的 S1–S10 矩阵是 scratchpad 里手动的 harness,不在 `build` 里
    尚未填充的 `Reference` slot(`closure4.doCall:31` bci 1)报 `'<name>' is not readable at this point (it is initialised
    later in this method)`(**合并时移植的修复**:origin/dev 原来把这个异常吞掉,于是误报成上一条)。
    **引号里的运算符字符不算运算符**(`params['user-id']`、`map['a/b']`、`headers['x?y']`、`map['a]b']`;合并时移植,`EvaluateChecks` 有测试)。
-   已知限制:整数键的 map(`m[7]`)读不了(`MapReader` 只按字符串键和 ArrayList 下标);没有 200 个元素的上限(那是面板的,不是求值的)。
+   ~~整数键的 map(`m[7]`)读不了~~(2026-11-01 起按 Groovy 的 `get` 语义查:int 字面量找 `Integer` 键);没有 200 个元素的上限(那是面板的,不是求值的)。
    **验证**:合并前的本地实现在 Grails 7.2.3 与 8.0.0 上用脚本驱动 DAP 客户端验过;用户在真实 VSCode 里见到 Watch `a = 100` 与
    Locals `a = 100` 一致(截图,2026-10-11;当时是本地实现)。合并后:`verifyProtocol` 的 EvaluateChecks(JDI fake)与
    EndToEnd(真实 JVM)。**未验证**:合并后的实现在真实 VSCode 窗口里的 Watch / hover;VSCode 是否会在 frameId 还不存在时就发 `evaluate(context=watch)`。
@@ -608,7 +627,7 @@ npm run build:server   # 必须:构建 dist/groovy-dap.jar,否则调试 adapter 
 pnpm test              # Node 单元测试(37 项,2026-10-26 加了表达式求值设置 6 项、项目识别 8 项;含 mock vscode 的兼容别名 8 项;其中 GSP 的 5 项要 VSCODE_BUILTIN_EXTENSIONS=<VS Code>/Contents/Resources/app/extensions)
 pnpm test:editor       # 独立 Grails 靶子 + 隔离 VS Code + Playwright(playwright-core 只在这里用,devDependency,不随 vsix 发布)
 pnpm lint              # 0 error / 10 warning(都是 extension.js 里没用的 `err`)
-(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(72 项,其中 10 项要 Groovy jar:取 Gradle 缓存或 `GROOVY_JARS`,找不到就报 skip;2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e,2026-10-26 加了 configurationDone 竞态的回归检查与表达式求值 E1 的检查);`./gradlew build` 也会跑
+(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(73 项,其中 10 项要 Groovy jar:取 Gradle 缓存或 `GROOVY_JARS`,找不到就报 skip;2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e,2026-10-26 加了 configurationDone 竞态的回归检查与表达式求值 E1 的检查);`./gradlew build` 也会跑
 ```
 
 装到真实 VSCode 里试(不是 F5 那个 Extension Development Host,两者是两份代码):

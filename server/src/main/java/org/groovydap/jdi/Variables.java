@@ -332,8 +332,10 @@ public final class Variables {
                         if (keyField == null || valueField == null) {
                             break;
                         }
-                        out.add(describe(label(node.getValue(keyField)),
-                                node.getValue(valueField), null));
+                        Value key = node.getValue(keyField);
+                        Map<String, Object> entry = describe(label(key), node.getValue(valueField), null);
+                        entry.put("keyType", key == null ? "null" : key.type().name());
+                        out.add(entry);
                         Field nextField = node.referenceType().fieldByName("next");
                         Value next = nextField == null ? null : node.getValue(nextField);
                         node = next instanceof ObjectReference ? (ObjectReference) next : null;
@@ -348,9 +350,25 @@ public final class Variables {
             return out;
         }
 
+        /**
+         * A string key is the entry's bare name, as {@code params} has always shown.
+         * Any other key that reads as a value carries its type: {@code GOLD} next to
+         * {@code GOLD (Tier)} is the difference between a String key and an enum key,
+         * which is the whole of some bugs. An object key already shows its type.
+         */
         private String label(Value key) {
-            return key instanceof StringReference
-                    ? ((StringReference) key).value() : String.valueOf(render(key));
+            if (key instanceof StringReference) {
+                return ((StringReference) key).value();
+            }
+            String shown = render(key);
+            if (key instanceof ObjectReference && !(key instanceof ArrayReference)
+                    && !shown.endsWith(")")) {
+                ObjectReference object = (ObjectReference) key;
+                String type = Values.enumName(object) != null
+                        ? Values.enumType(object).name() : object.referenceType().name();
+                return shown + " (" + type.substring(type.lastIndexOf('.') + 1).replace('$', '.') + ")";
+            }
+            return shown;
         }
 
         /**
@@ -747,8 +765,10 @@ public final class Variables {
         }
         if (value instanceof ObjectReference) {
             ObjectReference object = (ObjectReference) value;
-            if (Values.isBox(object.referenceType().name())) {
-                return 0; // already shown as its value; there is nothing inside
+            String type = object.referenceType().name();
+            if (Values.isBox(type) || type.equals("java.math.BigDecimal")
+                    || type.equals("java.math.BigInteger")) {
+                return 0; // already shown as its value; the inside is representation
             }
             ObjectReference asMap = unwrapMap(object);
             if (asMap != null) {
@@ -782,6 +802,20 @@ public final class Variables {
             String boxed = renderBoxed(object, type);
             if (boxed != null) {
                 return boxed;
+            }
+            // Amounts and enum constants are what a value-level bug is made of, and an
+            // object id says nothing about them. Read from fields, like a box.
+            java.math.BigDecimal decimal = Values.bigDecimal(object);
+            if (decimal != null) {
+                return decimal.toPlainString();
+            }
+            java.math.BigInteger whole = Values.bigInteger(object);
+            if (whole != null) {
+                return whole.toString();
+            }
+            String constant = Values.enumName(object);
+            if (constant != null) {
+                return constant;
             }
             // No toString() call: invoking a method in the target VM has to resume
             // threads to do it, and a debugger that runs user code just to paint a

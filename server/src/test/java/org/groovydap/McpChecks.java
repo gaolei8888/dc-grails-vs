@@ -32,7 +32,8 @@ final class McpChecks {
     private static final String[] TARGET = {
         "import com.sun.net.httpserver.HttpServer;",                                    // 1
         "import java.net.InetSocketAddress;",                                           // 2
-        "public class HttpTarget {",                                                    // 3
+        "public class HttpTarget { static java.util.Map<Object, String> keys ="
+            + " new java.util.HashMap<>(java.util.Map.of(\"k\", \"v\", 7, \"seven\"));",  // 3
         "    static int compute(int n) {",                                              // 4
         "        int doubled = n * 2;",                                                 // 5 BREAKPOINT
         "        return doubled + 1;",                                                  // 6
@@ -218,6 +219,10 @@ final class McpChecks {
                     List<Map<String, Object>> exchange = (List<Map<String, Object>>) c.call("variables",
                             "frameIndex", 1, "path", "exchange").get("vars");
                     that(exchange != null && !exchange.isEmpty(), "a path in a caller's frame expands: " + exchange);
+                    List<Map<String, Object>> keys = (List<Map<String, Object>>) c.call("variables",
+                            "path", "keys").get("vars");
+                    eq("java.lang.String", EndToEndChecks.named(keys, "k").get("keyType"), "string key type");
+                    eq("java.lang.Integer", EndToEndChecks.named(keys, "7 (Integer)").get("keyType"), "int key type");
 
                     eq("42", c.call("evaluate", "expression", "n * 2").get("result"), "evaluate");
                     that(String.valueOf(c.call("evaluate", "expression", "Integer.toString(n)").get("error"))

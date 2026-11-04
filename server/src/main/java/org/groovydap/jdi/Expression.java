@@ -658,7 +658,14 @@ public final class Expression {
             if (!(value instanceof Value)) {
                 throw new PathEvaluator.Unsupported(target + " cannot be indexed here");
             }
-            Object k = plain(key.eval(scope));
+            Object rawKey = key.eval(scope);
+            if (rawKey instanceof Value) {
+                rawKey = Values.unwrapReference((Value) rawKey);
+            }
+            Object k = plain(rawKey);
+            if (isMap(value) && k != null && !(k instanceof String || k instanceof Character)) {
+                return lookUp((ObjectReference) value, rawKey instanceof ObjectReference ? rawKey : k);
+            }
             String accessor;
             if (k instanceof Long) {
                 long index = (Long) k;
@@ -674,6 +681,28 @@ public final class Expression {
                 throw new PathEvaluator.Unsupported("cannot index " + target + " with " + key);
             }
             return PathEvaluator.step((Value) value, accessor, target.toString());
+        }
+
+        private static boolean isMap(Object value) {
+            return value instanceof ObjectReference && !(value instanceof ArrayReference)
+                    && MapReader.tableOf((ObjectReference) value) != null;
+        }
+
+        /**
+         * {@code map[key]} for a key that is not a string: what {@code get} returns,
+         * so a key that is not there is null, as in Groovy. Only for keys whose
+         * equals is known without running it (enum, box, string, int literal).
+         */
+        private Object lookUp(ObjectReference map, Object lookupKey) throws PathEvaluator.Unsupported {
+            if (!MapReader.comparableKey(lookupKey)) {
+                String type = lookupKey instanceof Value
+                        ? ((Value) lookupKey).type().name() : typeName(lookupKey);
+                throw new PathEvaluator.Unsupported("looking up " + target + " by a " + type
+                        + " key needs that key's equals() and hashCode(), which would run code"
+                        + " in the application", true);
+            }
+            MapReader.Lookup found = MapReader.getByKey(map, lookupKey);
+            return found.found ? found.value : null;
         }
 
         @Override
@@ -1074,37 +1103,16 @@ public final class Expression {
             if (boxed != null) {
                 return plain(boxed);
             }
-            BigDecimal decimal = bigDecimal(object);
+            BigDecimal decimal = Values.bigDecimal(object);
             if (decimal != null) {
                 return decimal;
             }
+            java.math.BigInteger whole = Values.bigInteger(object);
+            if (whole != null) {
+                return new BigDecimal(whole);
+            }
         }
         return value;
-    }
-
-    /**
-     * A {@code java.math.BigDecimal} small enough to keep its digits in a long,
-     * which is nearly every amount of money -- read from its fields, as a box is.
-     */
-    private static BigDecimal bigDecimal(ObjectReference object) {
-        try {
-            ReferenceType type = object.referenceType();
-            if (!"java.math.BigDecimal".equals(type.name())) {
-                return null;
-            }
-            Field compact = type.fieldByName("intCompact");
-            Field scale = type.fieldByName("scale");
-            if (compact == null || scale == null) {
-                return null;
-            }
-            long digits = ((LongValue) object.getValue(compact)).value();
-            if (digits == Long.MIN_VALUE) {
-                return null; // the digits are in a BigInteger; not read here
-            }
-            return BigDecimal.valueOf(digits, ((IntegerValue) object.getValue(scale)).value());
-        } catch (Exception e) {
-            return null;
-        }
     }
 
     private static boolean isNumber(Object value) {

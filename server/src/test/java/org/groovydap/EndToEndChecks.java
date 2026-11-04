@@ -92,6 +92,35 @@ final class EndToEndChecks {
         "}",
     };
 
+    /**
+     * The values a pricing bug is made of: BigDecimal amounts, an enum, and a map
+     * whose keys are a mix of strings, enums, numbers and an object -- the shape of
+     * a String-keyed table looked up with an enum (an agent's first real session
+     * could not see either the amounts or the key types).
+     */
+    private static final String[] PRICES = {
+        "import java.math.*; import java.util.*;",                              // 1
+        "public class Prices {",                                                // 2
+        "    enum Tier { STANDARD, GOLD }",                                     // 3
+        "    static class Account { String name = \"ann\"; }",                  // 4
+        "    public static void main(String[] args) throws Exception {",        // 5
+        "        System.out.println(\"prices ready\"); System.in.read();",      // 6
+        "        Map<Object, Object> discounts = new HashMap<>();",             // 7
+        "        discounts.put(\"GOLD\", new BigDecimal(\"0.20\"));",           // 8
+        "        discounts.put(Tier.STANDARD, new BigDecimal(\"0.05\"));",      // 9
+        "        discounts.put(7, \"seven\");",                                 // 10
+        "        Account acct = new Account(); discounts.put(acct, \"acct\");", // 11
+        "        Tier tier = Tier.GOLD; Tier std = Tier.STANDARD;",             // 12
+        "        BigDecimal amount = new BigDecimal(\"100\");",                 // 13
+        "        BigDecimal huge = new BigDecimal(\"123456789012345678901234567890.5\");", // 14
+        "        BigInteger big = new BigInteger(\"-98765432109876543210\");",  // 15
+        "        BigDecimal rate = (BigDecimal) discounts.getOrDefault(tier, BigDecimal.ZERO);", // 16
+        "        System.out.println(\"price \" + amount.subtract(amount.multiply(rate)));", // 17 BREAKPOINT
+        "    }",
+        "}",
+    };
+    private static final int PRICES_LINE = 17;
+
     private static final Pattern LISTENING =
             Pattern.compile("Listening for transport dt_socket at address: (?:[^:\\s]+:)?(\\d+)");
 
@@ -187,9 +216,11 @@ final class EndToEndChecks {
         Files.write(flow, String.join("\n", FLOW).getBytes(StandardCharsets.UTF_8));
         Path late = dir.resolve("Late.java");
         Files.write(late, String.join("\n", LATE).getBytes(StandardCharsets.UTF_8));
+        Path prices = dir.resolve("Prices.java");
+        Files.write(prices, String.join("\n", PRICES).getBytes(StandardCharsets.UTF_8));
         String javac = Path.of(System.getProperty("java.home"), "bin", "javac").toString();
         Process p = new ProcessBuilder(javac, "-g", "-d", dir.toString(),
-                src.toString(), flow.toString(), late.toString())
+                src.toString(), flow.toString(), late.toString(), prices.toString())
                 .redirectErrorStream(true).start();
         String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         if (!p.waitFor(60, TimeUnit.SECONDS) || p.exitValue() != 0) {
@@ -387,9 +418,8 @@ final class EndToEndChecks {
         eq("20", body(s.evaluate(frame, "arr[1]", "watch")).get("result"), "array element");
         eq("\"v\"", body(s.evaluate(frame, "names['k']", "watch")).get("result"), "map key");
         eq("\"v\"", body(s.evaluate(frame, "names.k", "hover")).get("result"), "map .key");
-        // Known limit of reading by walking: only string keys and list indexes are read, so an
-        // int-keyed map is refused (cleanly) rather than guessed at.
-        eq(Boolean.FALSE, s.evaluate(frame, "m[7]", "watch").get("success"), "int-keyed map is refused");
+        // An int literal looks up an Integer key, as Groovy's m[7] does.
+        eq("7", body(s.evaluate(frame, "m[7]", "watch")).get("result"), "int-keyed map");
         eq("\"b\"", body(s.evaluate(frame, "list[1]", "watch")).get("result"), "list element");
         eq("\"box\"", body(s.evaluate(frame, "item.name", "watch")).get("result"), "field");
         eq("\"inner\"", body(s.evaluate(frame, "item.next.name", "watch")).get("result"),
@@ -874,6 +904,66 @@ final class EndToEndChecks {
                         body(s.channel.request("disconnect", null));
                         s.joinCleanly();
                         that(target.output.contains("target done 43"), "target output: " + target.output);
+                    } finally {
+                        s.channel.closeClient();
+                    }
+                }
+            });
+
+            test("e2e: BigDecimal, BigInteger and enum values, map key types, lookups by enum and number", () -> {
+                try (Target target = new Target(dir, "Prices")) {
+                    Session s = new Session();
+                    try {
+                        s.attachOnly(target, dir);
+                        s.breakpointsIn(dir, "Prices.java", PRICES_LINE);
+                        body(s.channel.request("configurationDone", null));
+                        target.release();
+                        int threadId = intOf(s.awaitStop("breakpoint").get("threadId"));
+                        Map<String, Object> frame = s.topFrame(threadId);
+                        List<Map<String, Object>> locals = s.locals(frame);
+
+                        // 1. Values, not object ids. Read from fields; a BigDecimal is a leaf like a box.
+                        eq("100", named(locals, "amount").get("value"), "small BigDecimal");
+                        eq(0, intOf(named(locals, "amount").get("variablesReference")), "BigDecimal is a leaf");
+                        eq("123456789012345678901234567890.5", named(locals, "huge").get("value"),
+                                "BigDecimal beyond a long");
+                        eq("-98765432109876543210", named(locals, "big").get("value"), "BigInteger");
+                        eq("0", named(locals, "rate").get("value"), "rate");
+                        eq("GOLD", named(locals, "tier").get("value"), "enum shows its name");
+                        eq("Prices$Tier", named(locals, "tier").get("type"), "enum type");
+                        eq("0.20", body(s.evaluate(frame, "discounts.GOLD", "watch")).get("result"),
+                                "evaluate shows the decimal too");
+                        eq("123456789012345678901234567891.5",
+                                body(s.evaluate(frame, "huge + 1", "watch")).get("result"),
+                                "arithmetic on a BigDecimal beyond a long");
+
+                        // 2. Map entries say what type their key is.
+                        List<Map<String, Object>> entries = s.children(named(locals, "discounts"));
+                        Map<String, Object> gold = named(entries, "GOLD");
+                        eq("java.lang.String", gold.get("keyType"), "string key type");
+                        eq("0.20", gold.get("value"), "string-keyed entry");
+                        Map<String, Object> standard = named(entries, "STANDARD (Prices.Tier)");
+                        eq("Prices$Tier", standard.get("keyType"), "enum key type");
+                        eq("java.lang.Integer", named(entries, "7 (Integer)").get("keyType"), "int key type");
+
+                        // 3. Lookups by a key that is not a string literal.
+                        eq("null", body(s.evaluate(frame, "discounts[tier]", "watch")).get("result"),
+                                "enum key that is not there: null, as Groovy answers");
+                        eq("0.05", body(s.evaluate(frame, "discounts[std]", "watch")).get("result"),
+                                "enum key that is there");
+                        eq("\"seven\"", body(s.evaluate(frame, "discounts[7]", "watch")).get("result"),
+                                "Integer key from an int literal");
+                        eq("0.20", body(s.evaluate(frame, "discounts['GOLD']", "watch")).get("result"),
+                                "string key");
+                        eq("true", body(s.evaluate(frame, "discounts[tier] == null", "watch")).get("result"),
+                                "usable in a condition");
+                        Map<String, Object> byObject = s.evaluate(frame, "discounts[acct]", "hover");
+                        eq(Boolean.FALSE, byObject.get("success"), "object key is refused");
+                        that(String.valueOf(byObject.get("message")).contains("equals()"),
+                                "says why: " + byObject.get("message"));
+
+                        body(s.channel.request("disconnect", null));
+                        s.joinCleanly();
                     } finally {
                         s.channel.closeClient();
                     }

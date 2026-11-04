@@ -618,8 +618,12 @@ final class Tools {
     }
 
     private static Map<String, Object> variable(Map<String, Object> v) {
-        return map("name", v.get("name"), "value", clip(String.valueOf(v.get("value")), VALUE_CHARS),
+        Map<String, Object> out = map("name", v.get("name"), "value", clip(String.valueOf(v.get("value")), VALUE_CHARS),
                 "type", v.get("type"), "expandable", DapClient.intOf(v.get("variablesReference")) > 0);
+        if (v.get("keyType") != null) {
+            out.put("keyType", v.get("keyType")); // a map entry: String "GOLD" and enum GOLD are different keys
+        }
+        return out;
     }
 
     @SuppressWarnings("unchecked")
