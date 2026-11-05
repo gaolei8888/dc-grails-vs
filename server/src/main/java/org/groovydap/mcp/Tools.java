@@ -1,5 +1,8 @@
 package org.groovydap.mcp;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -95,8 +98,9 @@ final class Tools {
                 List.of("file", "lines")));
         tools.add(tool("trigger_http", false,
                 "Send an HTTP request to the app on this machine, in the background, and return at once with a "
-                + "requestId. A request that hits a breakpoint stays open: call wait_for_stop next. Its response "
-                + "shows in status once the app answers. Use this rather than curl: a stopped app never answers.",
+                + "requestId; an error at once, with nothing sent, if nothing listens on the port yet. A request "
+                + "that hits a breakpoint stays open: call wait_for_stop next. Its response shows in status once "
+                + "the app answers. Use this rather than curl: a stopped app never answers.",
                 props(
                     "path", prop("string", "Path and query, starting with /, e.g. /book/show/1"),
                     "method", prop("string", "GET (default), POST, PUT, PATCH or DELETE"),
@@ -107,7 +111,9 @@ final class Tools {
         tools.add(tool("wait_for_stop", true,
                 "Wait until the app stops (breakpoint, step, exception) and say where. Returns status "
                 + "'running_timeout' if nothing stopped within timeoutMs -- normal, call again -- or 'terminated'. "
-                + "Returns at once if it is already stopped at a stop newer than afterStopId.",
+                + "Returns at once if it is already stopped at a stop newer than afterStopId. servingHttp says "
+                + "whether the stopped thread is handling an HTTP request, pendingHttp which trigger_http requests "
+                + "are still unanswered: a stop in start-up or background code can come first.",
                 props(
                     "timeoutMs", prop("integer", "Up to 55000 (default 30000)"),
                     "afterStopId", prop("integer", "Only a stop after this one")),
@@ -322,6 +328,13 @@ final class Tools {
             throw new ToolError("unsupported method " + method);
         }
         int port = integer(args, "port", 8080);
+        DapClient client;
+        boolean held;
+        synchronized (this) {
+            client = connection != null && !connection.isTerminated() ? connection : null;
+            held = client != null && !configured;
+        }
+        requireListening(port, held);
         String body = string(args, "body", null);
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
                 .timeout(Duration.ofMinutes(30)) // it may sit at a breakpoint for a long time
@@ -354,8 +367,23 @@ final class Tools {
                 }
             }
         });
-        return map("requestId", id, "note", "sent in the background; call wait_for_stop if it should hit a "
-                + "breakpoint, or status for the response");
+        DapClient.Stop stop = client == null ? null : client.currentStop();
+        return map("requestId", id, "note", stop != null
+                ? "the app is stopped (stopId " + stop.id + "), so nothing answers this until you continue; "
+                    + "wait_for_stop now would return that same stop"
+                : "sent in the background; call wait_for_stop if it should hit a breakpoint, or status for the "
+                    + "response");
+    }
+
+    /** Otherwise the request fails in the background, and the agent waits for a stop that cannot come. */
+    private static void requireListening(int port, boolean held) throws ToolError {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 1_000);
+        } catch (IOException e) {
+            throw new ToolError("nothing is listening on 127.0.0.1:" + port + ", so nothing was sent: " + (held
+                    ? "the app is held at its start; call continue, then try again once it is up"
+                    : "the app has not finished starting, or it uses another port; try again shortly"));
+        }
     }
 
     private Map<String, Object> waitForStop(Map<String, Object> args) throws Exception {
@@ -576,13 +604,41 @@ final class Tools {
             out.put("description", stop.description);
         }
         Map<String, Object> body = body(client.request("stackTrace",
-                map("threadId", stop.threadId, "levels", 1), REQUEST_TIMEOUT_MS));
+                map("threadId", stop.threadId), REQUEST_TIMEOUT_MS));
         List<Map<String, Object>> frames = listOf(body.get("stackFrames"));
         if (!frames.isEmpty()) {
             Map<String, Object> top = frame(0, frames.get(0));
             out.put("top", map("frame", top.get("name"), "file", top.get("file"), "line", top.get("line")));
         }
+        boolean serving = frames.stream().anyMatch(f -> isHttpHandling(String.valueOf(f.get("name"))));
+        List<String> pending = pendingHttp();
+        out.put("servingHttp", serving);
+        out.put("pendingHttp", pending);
+        if (!serving && !pending.isEmpty()) {
+            out.put("note", "no HTTP handling on this thread's stack, so this is probably start-up or background "
+                    + "code rather than " + String.join(", ", pending) + "; continue to reach the request");
+        }
         return out;
+    }
+
+    /** A frame name, class and method: a servlet's service, or a filter (servlet API or the JDK's HTTP server). */
+    private static boolean isHttpHandling(String frameName) {
+        int dot = frameName.lastIndexOf('.');
+        String type = dot < 0 ? "" : frameName.substring(0, dot);
+        String method = frameName.substring(dot + 1);
+        return method.equals("doFilter") || (method.equals("service") && type.contains("Servlet"));
+    }
+
+    private List<String> pendingHttp() {
+        List<String> pending = new ArrayList<>();
+        synchronized (httpCalls) {
+            for (Map<String, Object> call : httpCalls) {
+                if (call.get("status") == null && call.get("error") == null) {
+                    pending.add(String.valueOf(call.get("requestId")));
+                }
+            }
+        }
+        return pending;
     }
 
     private static int threadId(DapClient client, Map<String, Object> args) throws ToolError {

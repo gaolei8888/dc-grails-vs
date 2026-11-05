@@ -49,7 +49,17 @@ final class McpChecks {
         "        });",                                                                  // 16
         "        server.start();",                                                      // 17
         "        System.out.println(\"http port \" + server.getAddress().getPort());",  // 18
-        "    }",                                                                        // 19
+        "        Thread ticker = new Thread(HttpTarget::tick);",                        // 19
+        "        ticker.setDaemon(true);",                                              // 20
+        "        ticker.start();",                                                      // 21
+        "    }",                                                                        // 22
+        "    static int ticks;",                                                        // 23
+        "    static void tick() {",                                                     // 24
+        "        while (true) {",                                                       // 25
+        "            try { Thread.sleep(50); } catch (InterruptedException e) { return; }", // 26
+        "            ticks++;",                                                         // 27 BREAKPOINT, no request on this thread
+        "        }",                                                                    // 28
+        "    }",                                                                        // 29
         "}",
     };
 
@@ -208,6 +218,9 @@ final class McpChecks {
                     Map<String, Object> top = (Map<String, Object>) stop.get("top");
                     eq(5, intOrNull(top.get("line")), "top line");
                     eq("HttpTarget.compute", top.get("frame"), "top frame");
+                    eq(Boolean.TRUE, stop.get("servingHttp"), "this thread is handling a request: " + stop);
+                    eq(List.of(requestId), stop.get("pendingHttp"), "the request that is still open");
+                    eq(null, stop.get("note"), "nothing to warn about: " + stop);
                     int stopId = intOrNull(stop.get("stopId"));
 
                     List<Map<String, Object>> frames = (List<Map<String, Object>>) c.call("stack").get("frames");
@@ -257,6 +270,60 @@ final class McpChecks {
                             "nothing more to stop at");
                     eq(Boolean.TRUE, c.call("detach").get("detached"), "detached");
                     eq(Boolean.FALSE, c.call("status").get("attached"), "status after detach");
+                }
+            });
+
+            test("mcp: a stop on a thread with no request says so, while a request is open", () -> {
+                try (EndToEndChecks.Target target = new EndToEndChecks.Target(dir, "HttpTarget")) {
+                    Client c = new Client(new McpServer(Set.of(target.port), false, dir));
+                    eq(Boolean.FALSE, c.call("attach", "port", target.port, "resume", false,
+                            "sourcePaths", List.of(dir.toString())).get("running"), "held");
+                    c.call("set_breakpoints", "file", dir.resolve("HttpTarget.java").toString(),
+                            "lines", List.of(27));
+                    c.call("continue");
+                    int http = httpPort(target);
+
+                    Map<String, Object> first = c.call("wait_for_stop", "timeoutMs", 20000);
+                    eq("stopped", first.get("status"), "stopped: " + first);
+                    eq(Boolean.FALSE, first.get("servingHttp"), "no request on this thread: " + first);
+                    eq(List.of(), first.get("pendingHttp"), "nothing sent yet");
+                    eq(null, first.get("note"), "nothing to warn about: " + first);
+
+                    Map<String, Object> sent = c.call("trigger_http", "port", http, "path", "/compute?n=1");
+                    String requestId = String.valueOf(sent.get("requestId"));
+                    that(String.valueOf(sent.get("note")).contains("continue"),
+                            "sent while stopped: it says nothing answers until continue: " + sent);
+
+                    // What misled the agent: this returns the old stop, not the request's.
+                    Map<String, Object> same = c.call("wait_for_stop", "timeoutMs", 1000);
+                    eq(first.get("stopId"), same.get("stopId"), "the same stop");
+                    eq(Boolean.FALSE, same.get("servingHttp"), "still no request on this thread");
+                    eq(List.of(requestId), same.get("pendingHttp"), "the open request");
+                    that(String.valueOf(same.get("note")).contains(requestId),
+                            "says this is probably not that request: " + same);
+                    c.call("detach");
+                }
+            });
+
+            test("mcp: trigger_http says at once when nothing listens, and sends nothing", () -> {
+                int free;
+                try (java.net.ServerSocket socket = new java.net.ServerSocket(0)) {
+                    free = socket.getLocalPort();
+                }
+                Client c = new Client(new McpServer(Set.of(5005), false, dir));
+                long started = System.currentTimeMillis();
+                String error = String.valueOf(c.call("trigger_http", "port", free, "path", "/x").get("error"));
+                that(error.contains("nothing is listening") && error.contains(String.valueOf(free)), error);
+                that(System.currentTimeMillis() - started < 3000, "at once");
+                eq(List.of(), c.call("status").get("http"), "no request recorded");
+
+                try (EndToEndChecks.Target target = new EndToEndChecks.Target(dir, "HttpTarget")) {
+                    Client held = new Client(new McpServer(Set.of(target.port), false, dir));
+                    held.call("attach", "port", target.port, "resume", false, "sourcePaths", List.of(dir.toString()));
+                    String heldError = String.valueOf(held.call("trigger_http", "port", free, "path", "/x").get("error"));
+                    that(heldError.contains("held") && heldError.contains("continue"),
+                            "a held app is why nothing listens: " + heldError);
+                    held.call("detach");
                 }
             });
         } finally {
