@@ -294,15 +294,20 @@ BootStrap `loadDiscounts(GOLD: '0.20')` 存的是 String 键,`PricingService.pri
 `(id=…)`、map 条目看不出键的类型(靠猜 `this.discounts.head.key`)、`discounts[tier]` 只报 "cannot index"。**修了这三条**(见下)后
 **第二次**:25 轮、$0.41,`variables` 里 `keyType: java.lang.String` 加 `evaluate discounts[tier]` → `null` 直接给出答案,没有绕路。
 两次都由 agent 自己起 `bootRun --debug-jvm`、`attach(resume:false)` 停住启动代码、`trigger_http` + `wait_for_stop`、`detach`。
-**它报的剩余摩擦**:~~启动期的停住被误当成请求触发的~~、~~应用没起好就 `trigger_http`~~(已修,见下一段);**未修**:`continue` 带 `waitMs` 时裸返回
-`running_timeout` 像失败;`attach` 不等端口(第一次是应用起得快、碰巧赶上)。Bash 沙箱拒绝 `&` / 重定向是 agent 那边的权限,不是我们的。
+**它报的剩余摩擦**:~~启动期的停住被误当成请求触发的~~、~~应用没起好就 `trigger_http`~~、~~`continue` 带 `waitMs` 时裸返回
+`running_timeout` 像失败~~、~~`attach` 不等端口~~(都已修,见下一段;**更正**:`attach` 原本就重试 15 s,只是写死且没告诉 agent,「碰巧赶上」的说法不对)。Bash 沙箱拒绝 `&` / 重定向是 agent 那边的权限,不是我们的。
 
 **停住的来源与端口检查(2026-11-04,`verifyProtocol` 75 项,连跑 3 次全过)**:`wait_for_stop` / `continue` / `step` 的停住结果多两个字段:`servingHttp`(该线程栈上有
 `doFilter` 或 `*Servlet*.service` 帧,JDK HttpServer 走 `doFilter`)、`pendingHttp`(`trigger_http` 发出、还没回应的 id);`servingHttp` 为 false 而有未回应请求时带 `note`,说这多半是启动或后台代码。
 **这是按栈推断,不是精确归属**:请求转给别的线程(`@Async`)时 `servingHttp` 是 false;多个请求同时未回应时分不出是哪个;不是经 `trigger_http` 发的请求,`pendingHttp` 里没有。
 `trigger_http` 先试连端口:没人监听就立刻报错、什么都不发、不进 `status` 记录(应用还被 `resume: false` 挂着时,错误会让它先 `continue`);应用停住时发送,`note` 说明 `continue` 之前没有回应,且此时 `wait_for_stop` 只会返回那次旧停住。
 脚本经 stdio 驱动 `mcptarget`(Grails 8,JDK 25.0.2):启动前、挂起时的 `trigger_http` 立即报错(≤0.01 s);`loadDiscounts:8` 与它的闭包 `servingHttp: false`;`priceFor:13` `servingHttp: true`、`pendingHttp: ["r1"]`;响应 200。
-**未验证**:那约 15 s 的挂起没有复现,成因未确认(转录已不在);端口已绑定但应用还不应答的阶段,这个修改管不到。「启动停住 + 未回应请求」的 `note` 只在 e2e 的纯 Java 靶子上验过 —— Grails 上 BootStrap 运行时端口还没监听,请求发不出去。没有重跑真实 agent。
+**未验证**:那约 15 s 的挂起没有复现,成因未确认(转录已不在);端口已绑定但应用还不应答的阶段,这个修改管不到。「启动停住 + 未回应请求」的 `note` 只在 e2e 的纯 Java 靶子上验过 —— Grails 上 BootStrap 运行时端口还没监听,请求发不出去。
+
+**`attach` 等待与超时说明(2026-11-05,`verifyProtocol` 76 项,连跑 3 次全过)**:`attach` 多一个 `waitMs`(默认 30000,上限 55000,原来写死 15 s),工具说明和 instructions 写明它会一直试到端口打开;`running_timeout` 带上 `pendingHttp` 与 `note`(说明不是失败、哪些请求还没回应,或没有请求在路上)。
+
+**第三次真实 agent(同命令同提示词,2026-11-05)**:根因找对,**36 轮、178 s、$0.47,数字没有比第二次(25 轮、$0.41)好**。单次样本,没有重复;178 s 里有 agent 自己选的 `continue(waitMs: 50000)` 整整等满 50 s;轮数里有它自己加载 skill、被本机 hook 挡的一次 Glob、读 BootStrap 启动期的额外调查。行为上:一次调试器错误都没有,`attach` 第一次就成功,没有误判停住来源、没有过早 `trigger_http`,它自己说 `servingHttp` / `pendingHttp` 分清了哪次停住属于哪个请求。没有留下进程。
+**它报的新摩擦(未修)**:`evaluate` 的说明没写 `map[key]` 及键的比较规则,它不敢信 `null`,多走一步看真实的 `rate`;只读模式下不能 `tier.equals('GOLD')` / `containsKey`;一行绑两处只在 `status` 日志里看得到,`set_breakpoints` 的结果里没有;没有「应用已就绪」的信号,于是等满 50 s;`http` 的 `ms` 含断点停住的时间(17056)。
 
 **这次的修改**(`verifyProtocol` 73 项,连跑 3 次全过;新 e2e 靶子 `Prices`):`BigDecimal`(含超出 long 的,读 `intVal`)、`BigInteger`
 (`signum` + `mag`)、枚举(`java.lang.Enum.name`)按值显示,读字段不调用;`BigDecimal` / `BigInteger` 是叶子(不再能展开内部字段)。
@@ -633,7 +638,7 @@ npm run build:server   # 必须:构建 dist/groovy-dap.jar,否则调试 adapter 
 pnpm test              # Node 单元测试(37 项,2026-10-26 加了表达式求值设置 6 项、项目识别 8 项;含 mock vscode 的兼容别名 8 项;其中 GSP 的 5 项要 VSCODE_BUILTIN_EXTENSIONS=<VS Code>/Contents/Resources/app/extensions)
 pnpm test:editor       # 独立 Grails 靶子 + 隔离 VS Code + Playwright(playwright-core 只在这里用,devDependency,不随 vsix 发布)
 pnpm lint              # 0 error / 10 warning(都是 extension.js 里没用的 `err`)
-(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(75 项,其中 10 项要 Groovy jar:取 Gradle 缓存或 `GROOVY_JARS`,找不到就报 skip;2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e,2026-10-26 加了 configurationDone 竞态的回归检查与表达式求值 E1 的检查);`./gradlew build` 也会跑
+(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(76 项,其中 10 项要 Groovy jar:取 Gradle 缓存或 `GROOVY_JARS`,找不到就报 skip;2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e,2026-10-26 加了 configurationDone 竞态的回归检查与表达式求值 E1 的检查);`./gradlew build` 也会跑
 ```
 
 装到真实 VSCode 里试(不是 F5 那个 Extension Development Host,两者是两份代码):

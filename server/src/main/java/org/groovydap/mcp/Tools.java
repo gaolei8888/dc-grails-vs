@@ -76,13 +76,15 @@ final class Tools {
         List<Map<String, Object>> tools = new ArrayList<>();
         tools.add(tool("attach", false,
                 "Attach the debugger to a JVM on this machine that was started with JDWP, e.g. "
-                + "`./gradlew bootRun --debug-jvm` (port 5005; the app waits for this before starting). "
+                + "`./gradlew bootRun --debug-jvm` (port 5005; the app waits for this before starting). Keeps "
+                + "trying until the port opens, so it can be called right after starting the app. "
                 + "With resume=false the app stays held at its start: set breakpoints, then call continue. "
                 + "Breakpoints can also be passed here.",
                 props(
                     "port", prop("integer", "JDWP port (default 5005)"),
                     "host", prop("string", "localhost (default), 127.0.0.1 or ::1 -- nothing else"),
                     "resume", prop("boolean", "Let the app run once attached (default true)"),
+                    "waitMs", prop("integer", "How long to keep trying the port, up to 55000 (default 30000)"),
                     "sourcePaths", array("string", "Source roots; default: the Grails artefact folders of the workspace"),
                     "breakpoints", arrayOf(props(
                         "file", prop("string", "Source file, absolute or relative to the workspace"),
@@ -225,12 +227,13 @@ final class Tools {
             throw new ToolError("already attached to port " + attachedPort + "; detach first");
         }
 
+        int wait = Math.min(Math.max(integer(args, "waitMs", 30_000), 0), MAX_WAIT_MS);
         DapClient client = new DapClient();
         try {
             client.request("initialize", map("adapterID", "groovy-dap", "clientID", "mcp"), REQUEST_TIMEOUT_MS);
             Map<String, Object> attached = client.request("attach", map(
-                    "hostName", host, "port", port, "sourcePaths", sourcePaths(args), "timeout", 15_000),
-                    REQUEST_TIMEOUT_MS);
+                    "hostName", host, "port", port, "sourcePaths", sourcePaths(args), "timeout", wait),
+                    wait + REQUEST_TIMEOUT_MS);
             if (!Boolean.TRUE.equals(attached.get("success"))) {
                 throw new ToolError("could not attach to " + host + ":" + port + ": " + attached.get("message")
                         + " -- is the app running with --debug-jvm, and is no other debugger attached?");
@@ -390,7 +393,7 @@ final class Tools {
         DapClient client = connection();
         int timeout = Math.min(Math.max(integer(args, "timeoutMs", 30_000), 0), MAX_WAIT_MS);
         int after = integer(args, "afterStopId", 0);
-        return stopReport(client, client.awaitStop(after, timeout));
+        return stopReport(client, client.awaitStop(after, timeout), timeout);
     }
 
     private Map<String, Object> stack(Map<String, Object> args) throws Exception {
@@ -481,7 +484,7 @@ final class Tools {
         }
         int wait = Math.min(integer(args, "waitMs", 0), MAX_WAIT_MS);
         if (wait > 0) {
-            return stopReport(client, client.awaitStop(client.lastStopId(), wait));
+            return stopReport(client, client.awaitStop(client.lastStopId(), wait), wait);
         }
         return map("running", true);
     }
@@ -499,7 +502,7 @@ final class Tools {
         DapClient.Stop stop = currentStop(client, args);
         client.request(command, map("threadId", stop.threadId), REQUEST_TIMEOUT_MS);
         int wait = Math.min(integer(args, "waitMs", 5_000), MAX_WAIT_MS);
-        return stopReport(client, client.awaitStop(stop.id, wait));
+        return stopReport(client, client.awaitStop(stop.id, wait), wait);
     }
 
     private synchronized Map<String, Object> status() throws Exception {
@@ -594,9 +597,17 @@ final class Tools {
         return stop;
     }
 
-    private Map<String, Object> stopReport(DapClient client, DapClient.Stop stop) throws Exception {
+    private Map<String, Object> stopReport(DapClient client, DapClient.Stop stop, int waitedMs) throws Exception {
         if (stop == null) {
-            return map("status", client.isTerminated() ? "terminated" : "running_timeout");
+            if (client.isTerminated()) {
+                return map("status", "terminated");
+            }
+            List<String> open = pendingHttp();
+            return map("status", "running_timeout", "pendingHttp", open, "note",
+                    "the app is running and nothing stopped within " + waitedMs + " ms -- not a failure. " + (open.isEmpty()
+                        ? "No trigger_http request is open, so nothing is on its way to a breakpoint unless the "
+                            + "app gets there by itself; status shows the responses."
+                        : String.join(", ", open) + " still unanswered: call wait_for_stop again."));
         }
         Map<String, Object> out = map("status", "stopped", "stopId", stop.id, "threadId", stop.threadId,
                 "reason", stop.reason);

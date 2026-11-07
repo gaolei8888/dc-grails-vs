@@ -266,8 +266,24 @@ final class McpChecks {
                     eq(200, intOrNull(done.get("status")), "http status");
                     eq("result=43", done.get("body"), "http body");
 
-                    eq("running_timeout", c.call("wait_for_stop", "timeoutMs", 300).get("status"),
-                            "nothing more to stop at");
+                    Map<String, Object> idle = c.call("wait_for_stop", "timeoutMs", 300);
+                    eq("running_timeout", idle.get("status"), "nothing more to stop at");
+                    eq(List.of(), idle.get("pendingHttp"), "no request open");
+                    that(String.valueOf(idle.get("note")).contains("not a failure"), "says it is normal: " + idle);
+                    that(String.valueOf(idle.get("note")).contains("No trigger_http request"),
+                            "says nothing is on its way: " + idle);
+
+                    try (java.net.ServerSocket silent = new java.net.ServerSocket(0, 5,
+                            java.net.InetAddress.getByName("127.0.0.1"))) {
+                        String open = String.valueOf(c.call("trigger_http", "port", silent.getLocalPort(),
+                                "path", "/never").get("requestId"));
+                        Map<String, Object> waiting = c.call("continue", "waitMs", 300);
+                        that(String.valueOf(waiting.get("error")).contains("not stopped"),
+                                "continue on a running app is refused: " + waiting);
+                        Map<String, Object> pending = c.call("wait_for_stop", "timeoutMs", 300);
+                        eq(List.of(open), pending.get("pendingHttp"), "the open request");
+                        that(String.valueOf(pending.get("note")).contains(open), "names it: " + pending);
+                    }
                     eq(Boolean.TRUE, c.call("detach").get("detached"), "detached");
                     eq(Boolean.FALSE, c.call("status").get("attached"), "status after detach");
                 }
@@ -302,6 +318,45 @@ final class McpChecks {
                     that(String.valueOf(same.get("note")).contains(requestId),
                             "says this is probably not that request: " + same);
                     c.call("detach");
+                }
+            });
+
+            test("mcp: attach waits for the port as long as it is told, and for an app that comes up late", () -> {
+                int free;
+                try (java.net.ServerSocket socket = new java.net.ServerSocket(0)) {
+                    free = socket.getLocalPort();
+                }
+                Client c = new Client(new McpServer(Set.of(free), false, dir));
+                long started = System.currentTimeMillis();
+                String error = String.valueOf(c.call("attach", "port", free, "waitMs", 1000).get("error"));
+                long took = System.currentTimeMillis() - started;
+                that(error.contains("within 1000ms") && error.contains("--debug-jvm"), error);
+                that(took >= 1000 && took < 5000, "waited about a second: " + took);
+
+                int late = free;
+                String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+                Process[] app = new Process[1];
+                Thread starter = new Thread(() -> {
+                    try {
+                        Thread.sleep(1500);
+                        app[0] = new ProcessBuilder(java, "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,"
+                                + "address=127.0.0.1:" + late, "-cp", dir.toString(), "HttpTarget")
+                                .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start();
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
+                starter.start();
+                try {
+                    Map<String, Object> attached = c.call("attach", "port", free, "resume", false, "waitMs", 20000,
+                            "sourcePaths", List.of(dir.toString()));
+                    eq(Boolean.TRUE, attached.get("attached"), "attached to the late app: " + attached);
+                    c.call("detach");
+                } finally {
+                    starter.join();
+                    if (app[0] != null) {
+                        app[0].destroyForcibly();
+                    }
                 }
             });
 

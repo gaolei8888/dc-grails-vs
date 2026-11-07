@@ -33,8 +33,8 @@ public final class McpServer {
             "Typical session:",
             "1. Start the app in the background so it waits for the debugger: `./gradlew bootRun --debug-jvm`"
                 + " (JDWP on port 5005; it prints 'Listening for transport dt_socket at address: 5005').",
-            "2. attach with resume=false, set_breakpoints, then continue -- nothing runs before your"
-                + " breakpoints are in, start-up code included.",
+            "2. attach with resume=false (it keeps trying until the port opens), set_breakpoints, then continue --"
+                + " nothing runs before your breakpoints are in, start-up code included.",
             "3. trigger_http to send the request that reaches the code (not curl: a stopped app never answers),"
                 + " then wait_for_stop. 'running_timeout' is normal: call it again.",
             "4. Look with stack, variables and evaluate; step or continue. Pass the stopId you got so a stale"
