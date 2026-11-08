@@ -57,6 +57,8 @@ final class Tools {
             .connectTimeout(Duration.ofSeconds(10)).build();
     private final AtomicInteger requestIds = new AtomicInteger(1);
     private final List<Map<String, Object>> httpCalls = new ArrayList<>();
+    /** The app's HTTP ports: 8080, and any trigger_http was pointed at. Guarded by itself. */
+    private final Set<Integer> appPorts = new java.util.LinkedHashSet<>(List.of(8080));
 
     // Guarded by this.
     private DapClient connection;
@@ -136,7 +138,10 @@ final class Tools {
                 List.of()));
         tools.add(tool("evaluate", true,
                 "Evaluate a Groovy expression in a stack frame: arithmetic, comparisons, && || !, ?., ?:, "
-                + "size()/length()/isEmpty() and variable paths are answered by reading. "
+                + "size()/length()/isEmpty() and variable paths are answered by reading. map[key] with a number, "
+                + "boolean or enum key matches as Groovy's get does (an int finds an Integer key; the String "
+                + "'GOLD' and the enum GOLD are different keys) and gives null when there is no such key; a quoted "
+                + "string key that is missing is an error. "
                 + (allowRunCode
                     ? "Anything else (calls, closures, GORM) is run in the app."
                     : "Nothing is run in the app: calls and closures are refused (the server was not started "
@@ -161,7 +166,8 @@ final class Tools {
                 List.of("kind")));
         tools.add(tool("status", true,
                 "Whether attached, running or stopped (and where), recent HTTP requests with their responses, "
-                + "and the debugger's recent log lines (logpoint output, warnings).",
+                + "the debugger's recent log lines (logpoint output, warnings), and listening: whether the app's "
+                + "HTTP port (8080, and any trigger_http used) accepts connections yet -- the app is up once it does.",
                 props(), List.of()));
         tools.add(tool("detach", false,
                 "Detach: breakpoints are cleared and the app keeps running.",
@@ -338,6 +344,9 @@ final class Tools {
             held = client != null && !configured;
         }
         requireListening(port, held);
+        synchronized (appPorts) {
+            appPorts.add(port);
+        }
         String body = string(args, "body", null);
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
                 .timeout(Duration.ofMinutes(30)) // it may sit at a breakpoint for a long time
@@ -378,11 +387,31 @@ final class Tools {
                     + "response");
     }
 
+    private static boolean listening(int port) {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 500);
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** Which of the app's ports accept a connection: the app is up once its port does. */
+    private Map<String, Object> listeningPorts() {
+        List<Integer> ports;
+        synchronized (appPorts) {
+            ports = new ArrayList<>(appPorts);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (int port : ports) {
+            out.put(String.valueOf(port), listening(port));
+        }
+        return out;
+    }
+
     /** Otherwise the request fails in the background, and the agent waits for a stop that cannot come. */
     private static void requireListening(int port, boolean held) throws ToolError {
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("127.0.0.1", port), 1_000);
-        } catch (IOException e) {
+        if (!listening(port)) {
             throw new ToolError("nothing is listening on 127.0.0.1:" + port + ", so nothing was sent: " + (held
                     ? "the app is held at its start; call continue, then try again once it is up"
                     : "the app has not finished starting, or it uses another port; try again shortly"));
@@ -517,6 +546,7 @@ final class Tools {
                 out.put("stop", map("stopId", stop.id, "threadId", stop.threadId, "reason", stop.reason));
             }
             out.put("log", connection.log());
+            out.put("listening", listeningPorts());
         } else {
             out.put("state", "detached");
         }
@@ -603,11 +633,20 @@ final class Tools {
                 return map("status", "terminated");
             }
             List<String> open = pendingHttp();
+            List<String> up = new ArrayList<>();
+            for (Map.Entry<String, Object> port : listeningPorts().entrySet()) {
+                if (Boolean.TRUE.equals(port.getValue())) {
+                    up.add(port.getKey());
+                }
+            }
+            String ready = up.isEmpty()
+                    ? " Nothing listens on " + appPorts() + " yet: the app may still be starting."
+                    : " Port " + String.join(", ", up) + " is listening, so the app is up: trigger_http reaches it.";
             return map("status", "running_timeout", "pendingHttp", open, "note",
                     "the app is running and nothing stopped within " + waitedMs + " ms -- not a failure. " + (open.isEmpty()
                         ? "No trigger_http request is open, so nothing is on its way to a breakpoint unless the "
                             + "app gets there by itself; status shows the responses."
-                        : String.join(", ", open) + " still unanswered: call wait_for_stop again."));
+                        : String.join(", ", open) + " still unanswered: call wait_for_stop again.") + ready);
         }
         Map<String, Object> out = map("status", "stopped", "stopId", stop.id, "threadId", stop.threadId,
                 "reason", stop.reason);
@@ -638,6 +677,12 @@ final class Tools {
         String type = dot < 0 ? "" : frameName.substring(0, dot);
         String method = frameName.substring(dot + 1);
         return method.equals("doFilter") || (method.equals("service") && type.contains("Servlet"));
+    }
+
+    private String appPorts() {
+        synchronized (appPorts) {
+            return appPorts.toString();
+        }
     }
 
     private List<String> pendingHttp() {

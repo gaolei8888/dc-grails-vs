@@ -155,6 +155,9 @@ final class McpChecks {
                 Map<String, Object> ann = (Map<String, Object>) byName.get(reading).get("annotations");
                 eq(Boolean.TRUE, ann.get("readOnlyHint"), reading + " is read-only");
             }
+            String evaluate = String.valueOf(byName.get("evaluate").get("description"));
+            that(evaluate.contains("map[key]") && evaluate.contains("null") && evaluate.contains("enum"),
+                    "evaluate says how map[key] matches keys: " + evaluate);
             Map<String, Object> ann = (Map<String, Object>) byName.get("continue").get("annotations");
             that(!Boolean.TRUE.equals(ann.get("readOnlyHint")), "continue is not read-only");
         });
@@ -272,6 +275,10 @@ final class McpChecks {
                     that(String.valueOf(idle.get("note")).contains("not a failure"), "says it is normal: " + idle);
                     that(String.valueOf(idle.get("note")).contains("No trigger_http request"),
                             "says nothing is on its way: " + idle);
+                    that(String.valueOf(idle.get("note")).contains(http + " is listening"),
+                            "says the app is up: " + idle);
+                    Map<String, Object> listening = (Map<String, Object>) c.call("status").get("listening");
+                    eq(Boolean.TRUE, listening.get(String.valueOf(http)), "status: the app's port listens: " + listening);
 
                     try (java.net.ServerSocket silent = new java.net.ServerSocket(0, 5,
                             java.net.InetAddress.getByName("127.0.0.1"))) {

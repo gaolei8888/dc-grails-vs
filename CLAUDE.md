@@ -308,6 +308,10 @@ BootStrap `loadDiscounts(GOLD: '0.20')` 存的是 String 键,`PricingService.pri
 
 **第三次真实 agent(同命令同提示词,2026-11-05)**:根因找对,**36 轮、178 s、$0.47,数字没有比第二次(25 轮、$0.41)好**。单次样本,没有重复;178 s 里有 agent 自己选的 `continue(waitMs: 50000)` 整整等满 50 s;轮数里有它自己加载 skill、被本机 hook 挡的一次 Glob、读 BootStrap 启动期的额外调查。行为上:一次调试器错误都没有,`attach` 第一次就成功,没有误判停住来源、没有过早 `trigger_http`,它自己说 `servingHttp` / `pendingHttp` 分清了哪次停住属于哪个请求。没有留下进程。
 **它报的新摩擦(未修)**:`evaluate` 的说明没写 `map[key]` 及键的比较规则,它不敢信 `null`,多走一步看真实的 `rate`;只读模式下不能 `tier.equals('GOLD')` / `containsKey`;一行绑两处只在 `status` 日志里看得到,`set_breakpoints` 的结果里没有;没有「应用已就绪」的信号,于是等满 50 s;`http` 的 `ms` 含断点停住的时间(17056)。
+**修了其中两条(2026-11-07,未提交时 `verifyProtocol` 76 项)**:`evaluate` 的说明写明 `map[key]` 的规则(数字 / 布尔 / 枚举键按 Groovy `get` 比较,找不到是 `null`;
+带引号的字符串键找不到仍报错);`status` 多一个 `listening`(8080 和 `trigger_http` 用过的端口是否接受连接),`running_timeout` 的 `note` 说端口是否在听。
+**已知的不稳定(未修)**:`GroovyEndToEndChecks` 的「求值被锁挡住、恢复持锁线程」检查在机器满载时(load 32 / 10 核,有虚拟机在跑)约 3/9 失败:
+预热求值受 `evaluateTimeoutMs: 1000` 约束,冷 Groovy 编译超时。改成 3000 仍在 10 次里失败 2 次,改动已撤回。说明满载时 Debug Console 第一次求值也可能超过默认 5 s。
 
 **这次的修改**(`verifyProtocol` 73 项,连跑 3 次全过;新 e2e 靶子 `Prices`):`BigDecimal`(含超出 long 的,读 `intVal`)、`BigInteger`
 (`signum` + `mag`)、枚举(`java.lang.Enum.name`)按值显示,读字段不调用;`BigDecimal` / `BigInteger` 是叶子(不再能展开内部字段)。
