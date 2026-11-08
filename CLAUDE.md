@@ -310,6 +310,15 @@ BootStrap `loadDiscounts(GOLD: '0.20')` 存的是 String 键,`PricingService.pri
 **它报的新摩擦(未修)**:`evaluate` 的说明没写 `map[key]` 及键的比较规则,它不敢信 `null`,多走一步看真实的 `rate`;只读模式下不能 `tier.equals('GOLD')` / `containsKey`;一行绑两处只在 `status` 日志里看得到,`set_breakpoints` 的结果里没有;没有「应用已就绪」的信号,于是等满 50 s;`http` 的 `ms` 含断点停住的时间(17056)。
 **修了其中两条(2026-11-07,未提交时 `verifyProtocol` 76 项)**:`evaluate` 的说明写明 `map[key]` 的规则(数字 / 布尔 / 枚举键按 Groovy `get` 比较,找不到是 `null`;
 带引号的字符串键找不到仍报错);`status` 多一个 `listening`(8080 和 `trigger_http` 用过的端口是否接受连接),`running_timeout` 的 `note` 说端口是否在听。
+**0.1.32(pre-release)准备发布(2026-11-08)**:`package.json` 0.1.32,CHANGELOG 新增一节;`npm test` 37 项全过(`pnpm test` 在 pnpm 11 下因
+`ERR_PNPM_IGNORED_BUILDS` 起不来,与本仓库无关;VS Code 现在在 `~/Downloads/Visual Studio Code.app`,GSP 测试的 `VSCODE_BUILTIN_EXTENSIONS` 要指那里);
+lint 0 error / 12 warning;`.vscodeignore` 加了 pnpm 11 生成的 `pnpm-workspace.yaml`(否则进 vsix)。vsix 15 个文件,已装进那个 VS Code。
+**真实窗口验证**(dco 经脚本驱动 —— 会话里的 dco MCP 断开,另起 `dco mcp` 转发;`mcptarget`,Grails 8.0.0,JDK 25.0.2):状态栏 Debug 启动 → 启动期停在
+`loadDiscounts:8`(BootStrap 调用)、再停闭包 → Continue → 请求停在 `priceFor:13`;Variables `amount = 100`、`tier = GOLD`、`this.discounts` 展开为 `GOLD = 0.20`;
+Watch `amount * 2 = 200`、`discounts[tier] = null`、`discounts['GOLD'] = 0.20`;Debug Console `customer.toUpperCase()` → `"VIP-ANN"`、`tierOf('bob')` → `STANDARD`(在应用里执行);
+悬停 `amount` 显示 `100`;Continue 后响应 `{"customer":"vip-ann","price":100}`;Stop 后 5005 / 8080 释放。断点在附加时就已绑定(没看到先空心),因为类已加载。
+**驱动时的坑**:这台 VS Code 开着 Vim 模式,命令面板没打开时打的字会进编辑器(出过一次,缓冲区被标改动,已 Revert,磁盘文件 md5 未变);dco 不认 F5 / F9 等功能键;
+`type_text` 在 Debug Console 输入框里会打两遍,用剪贴板 + `cmd+v`。**未验证**:F5 键本身、Grails 7、Windows / Linux。
 **已知的不稳定(未修)**:`GroovyEndToEndChecks` 的「求值被锁挡住、恢复持锁线程」检查在机器满载时(load 32 / 10 核,有虚拟机在跑)约 3/9 失败:
 预热求值受 `evaluateTimeoutMs: 1000` 约束,冷 Groovy 编译超时。改成 3000 仍在 10 次里失败 2 次,改动已撤回。说明满载时 Debug Console 第一次求值也可能超过默认 5 s。
 

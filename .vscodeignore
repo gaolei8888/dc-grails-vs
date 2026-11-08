@@ -21,3 +21,4 @@ node_modules/**
 dist/qa-browser/**
 pnpm-lock.yaml
 .npmrc
+pnpm-workspace.yaml

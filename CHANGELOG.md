@@ -1,5 +1,55 @@
 # Change Log
 
+## 0.1.32 (pre-release) — 2026-11-08
+
+### Changed — read this before upgrading
+
+- **The Debug Console and Watch can run code in the application.** An expression
+  that cannot be answered by reading (a method call, a closure, a GORM query) is run
+  by the application's own `GroovyShell` while it is stopped. Breakpoints are switched
+  off while it runs; it is stopped after `grails.debug.evaluate.timeoutMs`
+  (default 5000). Set `grails.debug.evaluate.watchRunsCode` to `false` to keep Watch
+  read-only. Hover never runs code. An expression that is waiting on a lock held by
+  another stopped thread lets that thread run, and the Debug Console says which.
+- **The application does not start running until breakpoints are set.** A
+  `--debug-jvm` application is held at its start until the debugger has sent its
+  breakpoints, so breakpoints in start-up code (`BootStrap`) stop reliably.
+  A breakpoint whose class is not loaded yet shows as unverified until it loads.
+- Changing a variable is still literals only; 0.1.31's note that `valueOf` is the
+  only code the debugger runs in the application no longer holds (see above).
+
+### Added
+
+- **Expressions without running code** in Watch, hover, the Debug Console,
+  conditions and logpoints: arithmetic with Groovy's number rules (`0.1 + 0.2` is
+  `0.3`, `100 / 8` is `12.5`), string `+`, comparisons, `&& || !`, `?:`, `?.`, the
+  ternary, negative and computed indexes, `size()` / `length()` / `isEmpty()`.
+  A condition that cannot be evaluated is reported on the breakpoint.
+- **Values shown as values**: `BigDecimal` (any size), `BigInteger` and enum
+  constants instead of an object id.
+- **Map keys with their type**: a key that is not a string is named with its type,
+  e.g. `STANDARD (Tier)` or `7 (Integer)`. `map[key]` looks up number, boolean and
+  enum keys the way Groovy's `get` does; a missing one is `null`.
+- Settings `grails.debug.evaluate.watchRunsCode` and `grails.debug.evaluate.timeoutMs`.
+- **For coding agents**: the adapter jar has an MCP mode
+  (`java --add-modules jdk.jdi -jar groovy-dap.jar --mcp`), see the README. The
+  extension does not register it; it is set up by hand.
+
+### Fixed
+
+- A breakpoint stop announced before `configurationDone` could be resumed by it,
+  leaving the debugger showing a stop while the thread ran.
+- Grails project detection needs a real Grails marker in the build files, not just
+  the word "grails", and finds an application one folder down.
+- The Gradle tasks Gradle 9 removed (`components`, `dependentComponents`, `model`,
+  `dependencyManagement`) are hidden when the wrapper uses Gradle 9 or later.
+
+### Verified
+
+In a real VS Code window (Grails 8.0.0, JDK 25.0.2): a stop in start-up code, values
+and map entries in Variables, Watch expressions, Debug Console calls run in the
+application, hover. Not on Grails 7, Windows or Linux.
+
 ## 0.1.31 (pre-release) — 2026-10-12
 
 This release merges the 0.1.14 - 0.1.30 line (conditional breakpoints, logpoints,
