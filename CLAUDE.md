@@ -310,7 +310,7 @@ BootStrap `loadDiscounts(GOLD: '0.20')` 存的是 String 键,`PricingService.pri
 **它报的新摩擦(未修)**:`evaluate` 的说明没写 `map[key]` 及键的比较规则,它不敢信 `null`,多走一步看真实的 `rate`;只读模式下不能 `tier.equals('GOLD')` / `containsKey`;一行绑两处只在 `status` 日志里看得到,`set_breakpoints` 的结果里没有;没有「应用已就绪」的信号,于是等满 50 s;`http` 的 `ms` 含断点停住的时间(17056)。
 **修了其中两条(2026-11-07,未提交时 `verifyProtocol` 76 项)**:`evaluate` 的说明写明 `map[key]` 的规则(数字 / 布尔 / 枚举键按 Groovy `get` 比较,找不到是 `null`;
 带引号的字符串键找不到仍报错);`status` 多一个 `listening`(8080 和 `trigger_http` 用过的端口是否接受连接),`running_timeout` 的 `note` 说端口是否在听。
-**0.1.32(pre-release)准备发布(2026-11-08)**:`package.json` 0.1.32,CHANGELOG 新增一节;`npm test` 37 项全过(`pnpm test` 在 pnpm 11 下因
+**0.1.32(pre-release)用户报告已于 2026-11-08 在自己的终端发布**(Claude 这边 `verify-pat` 仍报 `TF400813`,读不到用户的凭据;发布后立刻 `vsce show` 仍只列到 0.1.31(审查中);之后 `vsce show` 已列出 **0.1.32,pre-release,2026-11-08 21:48 UTC —— 已确认**,**别重复发布**;仍未核实从 Marketplace 实际装到的就是它)。准备过程:`package.json` 0.1.32,CHANGELOG 新增一节;`npm test` 37 项全过(`pnpm test` 在 pnpm 11 下因
 `ERR_PNPM_IGNORED_BUILDS` 起不来,与本仓库无关;VS Code 现在在 `~/Downloads/Visual Studio Code.app`,GSP 测试的 `VSCODE_BUILTIN_EXTENSIONS` 要指那里);
 lint 0 error / 12 warning;`.vscodeignore` 加了 pnpm 11 生成的 `pnpm-workspace.yaml`(否则进 vsix)。vsix 15 个文件,已装进那个 VS Code。
 **真实窗口验证**(dco 经脚本驱动 —— 会话里的 dco MCP 断开,另起 `dco mcp` 转发;`mcptarget`,Grails 8.0.0,JDK 25.0.2):状态栏 Debug 启动 → 启动期停在
