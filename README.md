@@ -1,8 +1,8 @@
 # DC-Grails-VS
 
 > **Pre-release.** The debugger works: breakpoints bind in .groovy files, closures
-> included, and scripted sessions have been driven end to end against Grails 7.2.3
-> and 8.0.0. The main flows have also been seen working in a real VS Code window
+> included, and scripted sessions have been driven end to end against Grails 7.2.5
+> and 8.1.1. The main flows have also been seen working in a real VS Code window
 > (see Requirements for what has not). But it has been exercised on two
 > applications, by one person. Expect to find things. Known gaps are listed at the
 > bottom; the issue tracker is
@@ -190,7 +190,8 @@ The application's log goes to an output channel — **Grails - Normal** for Run 
 
 - **VS Code 1.90 or newer.**
 - A Grails project with a Gradle wrapper (`gradlew`) in the folder you open.
-- **Grails 7.x or 8.x.** Checked against 7.2.3 and 8.0.0 by scripted debug sessions.
+- **Grails 7.x or 8.x.** Checked against 7.2.5 and 8.1.1 (2026-12-23), and
+  earlier 7.2.3 and 8.0.0, by scripted debug sessions.
   In a real VS Code window (2026-10-11) the status bar buttons, Debug App,
   breakpoint hits, Locals and Watch values, evaluating a variable path in Watch,
   changing a value, and breakpoint rebinding after a class reload were seen working.
@@ -384,8 +385,19 @@ environment overrides and test coverage.
   line of a service method back into the controller, a further step over skipped
   the remaining code. It could not be reproduced afterwards (several target
   shapes, JDK 21 and 25, Grails 7 and 8), and the cause is unknown.
+- **GSP breakpoints can be missed or show the wrong line after a comment or a
+  multi-line scriptlet**, on Grails versions without
+  [grails-core #17180](https://github.com/apache/grails-core/pull/17180): the page's
+  line table, which the debugger relies on, is wrong there. Seen on 7.2.3, 7.2.5 and
+  8.0.0; correct on 8.1.1 (2026-12-23). The release notes list the fix from 8.0.2.
+- **`grailsw` keeps using the old profile after a Grails upgrade** if only
+  `grailsVersion` in `gradle.properties` changed: its cache file,
+  `build/.dependencies`, is only compared with the timestamp of `build.gradle`. Once
+  the old jars are gone from the Gradle cache it can fail with `No profile found for
+  name [rest-api]`. Delete `build/.dependencies` in the project to fix it. This is
+  Grails CLI behaviour, not this extension's.
 - **Step into a `@Transactional` method enters it** (scripted runs on Grails 7.2.3
-  and 8.0.0, 2026-10-12). Inside a `.each` closure, Step Into stops in the closure
+  and 8.0.0, 2026-10-12; the same on 7.2.5 and 8.1.1, 2026-12-23). Inside a `.each` closure, Step Into stops in the closure
   for the first iteration only and then continues past the loop; put a breakpoint in
   the closure to stop on every iteration. Step Into relies on `sourcePaths` being the
   project's source roots (the extension fills these in): with the application folder

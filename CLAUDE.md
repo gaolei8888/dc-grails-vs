@@ -25,14 +25,15 @@ Grails 应用(7 或 8),不要借用别的业务仓库。**目标是同时支持 
 (现状见下「Grails 7 / 8 支持」)。
 
 调试靶子已经建好、在**仓库外**(别放进来,会进 git 和 vsix):
-`~/Documents/work/dc/dc-grails-vs-target/dbgtarget` —— forge 生成的空白 Grails 7.2.3 rest_api,
+`~/Documents/work/dc/dc-grails-vs-target/dbgtarget` —— forge 生成的空白 Grails rest_api(原 7.2.3,2026-12-23 起 **7.2.5**),
 加了一个类级 `@Transactional` 的 service(方法体里含闭包)和一个调它的 controller。
 `GET /example` 触发。起法:`./gradlew bootRun --debug-jvm`(JDWP 5005,suspend=y)。
-要重建:`curl -sL -o app.zip "https://latest.grails.org/create/rest_api/com.example.dbgtarget?javaVersion=JDK_17"`
-—— 注意 forge 已迁到 Apache,`start.grails.org` 只剩跳转页,`javaVersion` 要写 `JDK_17` 不是 `17`。
+要重建:`curl -sL -o app.zip "https://prev.grails.org/create/rest_api/com.example.dbgtarget?javaVersion=JDK_17"`,
+再把 `gradle.properties` 的 `grailsVersion` 改成 7.2.5(2026-12-23 时 `prev` 给的是 7.1.8;`latest` 已是 8.1.1,
+对 `JDK_17` 返回 400)。注意 forge 已迁到 Apache,`javaVersion` 要写 `JDK_17` 不是 `17`。
 
 第二个靶子(Grails 8,同样在**仓库外**):
-`~/Documents/work/dc/dc-grails-vs-target/dbgtarget8` —— 空白 Grails 8.0.0 rest_api,形状同
+`~/Documents/work/dc/dc-grails-vs-target/dbgtarget8` —— 空白 Grails rest_api(原 8.0.0,2026-12-23 起 **8.1.1**),形状同
 `dbgtarget`,另加 service 方法 `nestedMethod`、controller action `nested()` 和 `/nested` 的
 URL mapping。`GET /example`、`GET /nested` 触发。起法同样是 `./gradlew bootRun --debug-jvm`
 (JDWP 5005,suspend=y)。要重建:
@@ -181,6 +182,36 @@ Grails 7.2.3 与 8.0.0 在每个用例里的 file:line 序列**完全一致**,�
 3. 依赖插件的命令:`dbm-*`、`s2-*`、`asset*`。
 
 副作用:`grailsw` 会把各版本的 CLI 缓存到 `~/.grails/wrapper/`。
+
+### 升级到 Grails 7.2.5 / 8.1.1(2026-12-23,脚本驱动)
+
+上面各节的 7.2.3 / 8.0.0 数据是历史记录,保持原样。
+
+| | 7.x | 8.x |
+|---|---|---|
+| 最新稳定版(发布日) | 7.2.5(2026-12-09) | 8.1.1(2026-12-17;8.0.x 线是 8.0.2,同日) |
+| Groovy / Gradle / Spring Boot | 4.0.33 / 8.14.8 / 3.5.16 | 5.1.4 / 9.9.4 / 4.1.3 |
+| 应用所需 Java | 17+ | 21+ |
+| 支持截止(该 tag 的 `grailsEndOfSupport`) | **2026-12-31** | 2027-07-31 |
+
+9.x 只有里程碑 9.0.0-M1(2026-12-09,Groovy 6.0.1、Spring Boot 4.2.0),没有 GA,未测。
+
+- **扩展代码与 adapter 没有改动**,没有东西坏。靶子各只改了 `gradle.properties` 的 `grailsVersion` 和 Gradle wrapper
+  (jar + properties)。
+- **已验**(JDK 21.0.10,HTTP 用 18080):`Listening for transport dt_socket` 行照旧;重写的 S1–S10 harness 在升级前后
+  各跑一遍(每个场景冷启动,S3 / S6 加热的第二遍),断点绑定(含 bci)、停顿的 file:line、局部变量**逐行相同**,也与
+  「合并 origin/dev(2026-10-12)」的记录一致:方法返回后停第 10 行、`stepIn` 进 `@Transactional`、`.each` 只停第一次
+  迭代、`stepOut` 23→22→10 与 32→31→30→16。原 harness 没留下来,场景是按记录重写的,**未必与当年逐条相同**。
+- `grailsw help` 37 / 38 条、`gradlew tasks --all` 的任务名,升级前后相同;`grailsw create-controller` 两边可用。
+  那 4 个 help 任务在 7.x 上仍在,所以 `gradleTasks[]` 不动。
+- 8.1 新骨架默认开 `org.gradle.configuration-cache=true`:8.1.1 上带 `--configuration-cache` 跑 S1、S2,结果相同。
+- **GSP 行号表:上游缺陷,8.1.1 已修**(grails-core #17180,release notes 从 8.0.2 起列出)。同一个临时页面(两行
+  `<%-- --%>` 注释 + 多行 `<% %>`),断点设在 4、7、9、10、13、15、16、17:7.2.3 / 7.2.5 / 8.0.0 停 `4 17 10 15 16`(漏停且行号错),
+  8.1.1 停 `4 7 9 10 13 13 15 16 17`(全对)。没有注释 / 多行 scriptlet 的页面在 7.2.5 上正确。`lineNumbers` 仍是 0 基 `int[]`。
+- **坑:`grailsw` 的 `build/.dependencies` 缓存只跟 `build.gradle` 比时间戳**。只改 `gradle.properties` 的 `grailsVersion`
+  时它继续用旧版 profile;Gradle 缓存清掉旧 jar 之后报 `No profile found for name [rest-api]`。删掉这个文件即可。
+- **没验**:真实 VSCode 窗口、`pnpm test:editor`(靶子 `../grails-dap-testbed/dapspike` 本机不存在)、数据断点、异常断点、
+  GSP 单步、8.0.2、Micronaut 变体、`dbm-*` / `s2-*` / `asset*`、Windows / Linux。
 
 ### 还没做 / 已知限制
 
