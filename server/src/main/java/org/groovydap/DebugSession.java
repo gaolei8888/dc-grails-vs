@@ -24,6 +24,7 @@ import com.sun.jdi.event.MethodExitEvent;
 import com.sun.jdi.event.StepEvent;
 import com.sun.jdi.event.WatchpointEvent;
 import com.sun.jdi.event.VMDeathEvent;
+import com.sun.jdi.event.VMStartEvent;
 import com.sun.jdi.event.VMDisconnectEvent;
 import com.sun.jdi.request.BreakpointRequest;
 import com.sun.jdi.request.EventRequest;
@@ -35,13 +36,14 @@ import com.sun.jdi.request.StepRequest;
 import org.groovydap.dap.DapChannel;
 import org.groovydap.dap.DapTransport;
 import org.groovydap.jdi.BreakpointBinder;
-import org.groovydap.jdi.Condition;
 import org.groovydap.jdi.DataPoints;
+import org.groovydap.jdi.Expression;
 import org.groovydap.jdi.GrailsWebScope;
 import org.groovydap.jdi.GspSource;
 import org.groovydap.jdi.PathEvaluator;
 import org.groovydap.jdi.SourceLocator;
 import org.groovydap.jdi.StopDeduper;
+import org.groovydap.jdi.TargetEvaluator;
 import org.groovydap.jdi.Variables;
 
 import java.io.IOException;
@@ -137,6 +139,17 @@ public final class DebugSession {
     private volatile ExceptionEvent lastException;
     private volatile boolean running = true;
     private volatile boolean configured;
+    /**
+     * A suspend=y target's start-up suspension, held until configurationDone: the
+     * client sets its breakpoints first, however long that takes. Guarded by startLock.
+     */
+    private EventSet startSet;
+    private final Object startLock = new Object();
+    /** Code from an evaluation is running in the target: its events are not stops. */
+    private volatile boolean evaluating;
+    private TargetEvaluator targetEvaluator;
+    /** Whether a watch may run code in the target; the Debug Console always may. */
+    private boolean watchRunsCode = true;
 
     private List<String> stepExcludes = DEFAULT_STEP_EXCLUDES;
     private boolean projectCodeOnly = true;
@@ -224,13 +237,12 @@ public final class DebugSession {
         Map<String, Object> capabilities = new LinkedHashMap<>();
         capabilities.put("supportsConfigurationDoneRequest", Boolean.TRUE);
         capabilities.put("supportsTerminateRequest", Boolean.TRUE);
-        // Not yet: conditional breakpoints need Groovy expressions compiled and
-        // evaluated inside the target VM, which is the T2 work item.
-        // Comparisons, which is what conditions nearly always are. Anything else
-        // is reported on the breakpoint rather than silently ignored; see Condition.
+        // Answered by reading the frame (see Expression): arithmetic, comparisons,
+        // && || ! and the size-like calls. What would need code run in the target
+        // is reported on the breakpoint rather than silently ignored.
         capabilities.put("supportsConditionalBreakpoints", Boolean.TRUE);
-        // These two need no expression compiler either: a hit count is arithmetic,
-        // and a log message is the path reading that already answers hovers.
+        // A hit count is arithmetic, and a log message's {expressions} are read the
+        // same way a condition is.
         capabilities.put("supportsHitConditionalBreakpoints", Boolean.TRUE);
         capabilities.put("supportsLogPoints", Boolean.TRUE);
         capabilities.put("supportsEvaluateForHovers", Boolean.TRUE);
@@ -256,6 +268,11 @@ public final class DebugSession {
         binder = new BreakpointBinder(vm, this::log, this::sendBreakpointChanged);
         sources = new SourceLocator(strings(args.get("sourcePaths")));
         trace = Boolean.TRUE.equals(args.get("trace"));
+        if (args.containsKey("evaluateWatchRunsCode")) {
+            watchRunsCode = !Boolean.FALSE.equals(args.get("evaluateWatchRunsCode"));
+        }
+        targetEvaluator = new TargetEvaluator(vm, this::log,
+                number(args.get("evaluateTimeoutMs"), 5_000), on -> evaluating = on);
         if (args.containsKey("stepIntoProjectCodeOnly")) {
             projectCodeOnly = Boolean.TRUE.equals(args.get("stepIntoProjectCodeOnly"));
         }
@@ -339,9 +356,22 @@ public final class DebugSession {
 
     private void onConfigurationDone(Map<String, Object> request) {
         transport.sendResponse(request, null);
-        configured = true;
-        // The target may have been started with suspend=y and be waiting for us.
-        resumeTarget();
+        // Resume the start-up suspension and nothing else. Resuming "whatever holds
+        // the VM" once found a breakpoint's event set instead and released it,
+        // leaving the client with a "stopped" thread that was running.
+        EventSet start;
+        synchronized (startLock) {
+            configured = true;
+            start = startSet;
+            startSet = null;
+        }
+        if (start != null) {
+            try {
+                start.resume();
+            } catch (VMDisconnectedException e) {
+                onTargetGone();
+            }
+        }
     }
 
     private void onThreads(Map<String, Object> request) {
@@ -657,17 +687,42 @@ public final class DebugSession {
             transport.sendError(request, "no frame to evaluate against");
             return;
         }
+        String expression = String.valueOf(args.get("expression"));
         try {
             StackFrame frame = thread.frame(frameIndex);
-            Value value = PathEvaluator.evaluate(String.valueOf(args.get("expression")),
-                    frame, GrailsWebScope.find(vm, thread));
+            Object value = Expression.parse(expression).evaluate(frame, GrailsWebScope.find(vm, thread));
             transport.sendResponse(request, variables.describeResult(value));
         } catch (PathEvaluator.Unsupported e) {
-            transport.sendError(request, e.getMessage());
+            // Not run when it must not be, when this context may not, or when there
+            // is no Groovy to run it with -- then the reading side's reason is the
+            // more useful one ("no local named y", not "no Groovy runtime").
+            if (!e.runnable || !mayRunCode(String.valueOf(args.get("context")))
+                    || !targetEvaluator.hasGroovy()) {
+                transport.sendError(request, e.getMessage());
+                return;
+            }
+            // Reading could not answer it; the user typed it, so run it.
+            try {
+                Value value = targetEvaluator.evaluate(thread, frameIndex, expression);
+                transport.sendResponse(request, variables.describeResult(value));
+            } catch (PathEvaluator.Unsupported inTarget) {
+                transport.sendError(request, inTarget.getMessage());
+            }
         } catch (Exception e) {
             transport.sendError(request, e.getClass().getSimpleName()
                     + (e.getMessage() == null ? "" : ": " + e.getMessage()));
         }
+    }
+
+    /**
+     * A hover never runs code: the mouse resting on a word is not a request to run
+     * anything. A watch does unless turned off; the Debug Console always does.
+     */
+    private boolean mayRunCode(String context) {
+        if ("hover".equals(context)) {
+            return false;
+        }
+        return !"watch".equals(context) || watchRunsCode;
     }
 
     private void onContinue(Map<String, Object> request) {
@@ -1042,6 +1097,41 @@ public final class DebugSession {
                 continue;
             }
 
+            if (evaluating) {
+                // Events caused by code an evaluation is running. Requests that stop
+                // are off during one (TargetEvaluator), but a class loaded meanwhile
+                // gets its breakpoints installed enabled. Nothing here is a stop the
+                // user asked for, and holding the set would hang the evaluation.
+                for (Event event : set) {
+                    if (event instanceof ClassPrepareEvent) {
+                        binder.onClassPrepare(((ClassPrepareEvent) event).referenceType());
+                    } else if (event instanceof VMDeathEvent || event instanceof VMDisconnectEvent) {
+                        onTargetGone();
+                        return;
+                    }
+                }
+                try {
+                    set.resume();
+                } catch (VMDisconnectedException e) {
+                    onTargetGone();
+                    return;
+                }
+                continue;
+            }
+
+            // A suspend=y target stops at its start and reports it as a VMStart set.
+            // Until configurationDone that set stays held, so nothing runs before the
+            // client's breakpoints are in -- VS Code sets them within milliseconds of
+            // attach, an agent driving this may take seconds.
+            if (set.suspendPolicy() != EventRequest.SUSPEND_NONE && isVmStart(set)) {
+                synchronized (startLock) {
+                    if (!configured) {
+                        startSet = set;
+                        continue;
+                    }
+                }
+            }
+
             Runnable announce = null;
             boolean sawBreakpoint = false;
             for (Event event : set) {
@@ -1093,6 +1183,15 @@ public final class DebugSession {
         }
     }
 
+    private static boolean isVmStart(EventSet set) {
+        for (Event event : set) {
+            if (event instanceof VMStartEvent) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** @return what to tell the client, or null if this hit is not worth a stop. */
     private Runnable onBreakpointHit(BreakpointEvent event) {
         ThreadReference thread = event.thread();
@@ -1132,7 +1231,7 @@ public final class DebugSession {
      * than as a condition the user should rewrite. The reason is printed so it can
      * be rewritten.
      */
-    private boolean conditionHolds(Condition condition, ThreadReference thread) {
+    private boolean conditionHolds(Expression condition, ThreadReference thread) {
         try {
             return condition.test(thread.frame(0), GrailsWebScope.find(vm, thread));
         } catch (PathEvaluator.Unsupported e) {
@@ -1147,11 +1246,11 @@ public final class DebugSession {
     /**
      * A logpoint's message, with {@code {expression}} replaced by what it reads.
      *
-     * <p>The expressions are read the same way a hover is, by walking fields and
-     * keys, so the same limit applies: a call or an operator is refused. Its reason
-     * is printed in place of the value rather than dropped, because a log line that
-     * silently says nothing about {@code {list.size()}} is worse than one that says
-     * why it cannot.
+     * <p>The expressions are read the same way a watch is (see Expression), so the
+     * same limit applies: what would need code run in the application is refused.
+     * Its reason is printed in place of the value rather than dropped, because a log
+     * line that silently says nothing about {@code {list.find { it }}} is worse than
+     * one that says why it cannot.
      */
     private void printLog(String template, ThreadReference thread, Location location) {
         StringBuilder out = new StringBuilder(template.length() + 16);
@@ -1176,7 +1275,7 @@ public final class DebugSession {
                     webRequest = GrailsWebScope.find(vm, thread);
                 }
                 out.append(variables.plain(
-                        PathEvaluator.evaluate(expression, frame, webRequest)));
+                        Expression.parse(expression).evaluate(frame, webRequest)));
             } catch (PathEvaluator.Unsupported e) {
                 out.append('<').append(e.getMessage()).append('>');
             } catch (Exception e) {
@@ -1506,6 +1605,9 @@ public final class DebugSession {
         }
         variables.reset();
         stoppedThread = null;
+        if (targetEvaluator != null) {
+            targetEvaluator.releasePinned();
+        }
         EventSet set = suspendedSet;
         suspendedSet = null;
         try {

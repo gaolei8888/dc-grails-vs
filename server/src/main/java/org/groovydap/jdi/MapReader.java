@@ -110,6 +110,103 @@ public final class MapReader {
         return Lookup.absent();
     }
 
+    /**
+     * The value for a key that is not a string literal, as {@code map.get(key)}
+     * would find it -- for the keys whose {@code equals} is known without running
+     * it: an enum constant is equal only to itself, a box only to a box of the
+     * same class holding the same value, a string only to a string with the same
+     * characters. Other keys' equals is the application's code; see
+     * {@link #comparableKey}.
+     *
+     * @param key an enum constant, box or string in the target; or, from a literal,
+     *     a Java Long (an int literal when it fits, as Groovy reads one) or Boolean
+     */
+    public static Lookup getByKey(ObjectReference map, Object key) {
+        try {
+            ArrayReference table = tableOf(map);
+            if (table == null) {
+                return Lookup.absent();
+            }
+            for (Value slot : table.getValues()) {
+                ObjectReference node = slot instanceof ObjectReference
+                        ? (ObjectReference) slot : null;
+                int guard = 0;
+                while (node != null && guard++ < 64) {
+                    Field keyField = node.referenceType().fieldByName("key");
+                    Field valueField = valueField(node);
+                    if (keyField == null || valueField == null) {
+                        break;
+                    }
+                    if (keyEquals(key, node.getValue(keyField))) {
+                        return Lookup.of(node.getValue(valueField));
+                    }
+                    Field next = node.referenceType().fieldByName("next");
+                    Value following = next == null ? null : node.getValue(next);
+                    node = following instanceof ObjectReference ? (ObjectReference) following : null;
+                }
+            }
+        } catch (Exception e) {
+            return Lookup.absent();
+        }
+        return Lookup.absent();
+    }
+
+    /** Whether {@link #getByKey} can look up by this key without running its equals. */
+    public static boolean comparableKey(Object key) {
+        if (key instanceof Long || key instanceof Boolean || key instanceof String) {
+            return true;
+        }
+        if (key instanceof StringReference) {
+            return true;
+        }
+        if (key instanceof ObjectReference && !(key instanceof ArrayReference)) {
+            ObjectReference object = (ObjectReference) key;
+            return Values.enumName(object) != null || Values.isBox(object.referenceType().name());
+        }
+        return false;
+    }
+
+    private static boolean keyEquals(Object key, Value entryKey) {
+        if (entryKey == null) {
+            return false;
+        }
+        if (key instanceof String) {
+            return entryKey instanceof StringReference
+                    && key.equals(((StringReference) entryKey).value());
+        }
+        if (key instanceof StringReference) {
+            return entryKey instanceof StringReference
+                    && ((StringReference) key).value().equals(((StringReference) entryKey).value());
+        }
+        if (!(entryKey instanceof ObjectReference)) {
+            return false;
+        }
+        ObjectReference entry = (ObjectReference) entryKey;
+        String entryType = entry.referenceType().name();
+        if (key instanceof Long) {
+            long n = (Long) key;
+            boolean fitsInt = n >= Integer.MIN_VALUE && n <= Integer.MAX_VALUE;
+            Value inner = Values.boxedValue(entry);
+            return entryType.equals(fitsInt ? "java.lang.Integer" : "java.lang.Long")
+                    && inner != null && Long.parseLong(inner.toString()) == n;
+        }
+        if (key instanceof Boolean) {
+            Value inner = Values.boxedValue(entry);
+            return entryType.equals("java.lang.Boolean") && inner != null
+                    && inner.toString().equals(key.toString());
+        }
+        ObjectReference object = (ObjectReference) key;
+        if (Values.enumName(object) != null) {
+            return object.equals(entry); // the same mirror is the same object
+        }
+        if (!entryType.equals(object.referenceType().name())) {
+            return false;
+        }
+        Value mine = Values.boxedValue(object);
+        Value theirs = Values.boxedValue(entry);
+        return mine != null && mine.equals(theirs);
+    }
+
     /** The element at an index of an ArrayList-shaped list, or absent. */
     public static Lookup element(ObjectReference object, int index) {
         try {

@@ -294,7 +294,8 @@ final class UnitChecks {
     }
 
     static IntegerValue intValue(int v) {
-        return of(IntegerValue.class, String.valueOf(v), methods("type", type("int")));
+        return of(IntegerValue.class, String.valueOf(v), methods("type", type("int"),
+                "value", v, "intValue", v, "longValue", (long) v, "doubleValue", (double) v));
     }
 
     static LocalVariable local(String name, String typeName) {

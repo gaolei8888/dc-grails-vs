@@ -1,11 +1,10 @@
 # DC-Grails-VS
 
 > **Pre-release.** The debugger works: breakpoints bind in .groovy files, closures
-> included, and scripted sessions have been driven end to end against Grails 7.2.5
-> and 8.1.1. The main flows have also been seen working in a real VS Code window
-> (see Requirements for what has not). But it has been exercised on two
-> applications, by one person. Expect to find things. Known gaps are listed at the
-> bottom; the issue tracker is
+> included, and it has been checked against Grails 7.2.5 and 8.1.1, both with
+> scripted sessions and in a real VS Code window (see Requirements for what has
+> not been tried). But it has been exercised on two applications, by one person.
+> Expect to find things. Known gaps are listed at the bottom; the issue tracker is
 > [on GitHub](https://github.com/gaolei8888/dc-grails-vs/issues).
 
 | | |
@@ -119,7 +118,8 @@ name **Grails: Debug App** is the configuration's name: it appears in a generate
 `launch.json`, under Add Configuration, and in the "Select Launch Configuration"
 list (one entry, for the workspace folder; builds of 0.1.7 before the fix also
 listed a duplicate under "user settings").
-**Not yet verified:** F5, and the F10/F11 keys.
+F5, Shift+F5 and the F10 / F11 / Shift+F11 keys were checked on 2026-12-23 with
+0.1.32 on Grails 7.2.5 and 8.1.1.
 
 ## Breakpoints in `.gsp` files
 
@@ -190,15 +190,15 @@ The application's log goes to an output channel — **Grails - Normal** for Run 
 
 - **VS Code 1.90 or newer.**
 - A Grails project with a Gradle wrapper (`gradlew`) in the folder you open.
-- **Grails 7.x or 8.x.** Checked against 7.2.5 and 8.1.1 (2026-12-23), and
-  earlier 7.2.3 and 8.0.0, by scripted debug sessions.
-  In a real VS Code window (2026-10-11) the status bar buttons, Debug App,
-  breakpoint hits, Locals and Watch values, evaluating a variable path in Watch,
-  changing a value, and breakpoint rebinding after a class reload were seen working.
-  The launch configuration, stepping with the toolbar buttons and the JDK search were
-  seen working on 2026-10-12 (see Launch configuration). **Not yet seen in a real
-  window:** F5, the F10/F11 keys, hover, and Windows and Linux paths. A Grails 8
-  application itself needs Java 21 or newer.
+- **Grails 7.x or 8.x.** Version 0.1.32 was checked on 7.2.5 and 8.1.1
+  (2026-12-23, macOS, JDK 21), by scripted sessions and in a real VS Code window:
+  starting and stopping, breakpoints in `.groovy` and `.gsp` files, stepping,
+  exception and data breakpoints, conditions, logpoints, evaluating and changing
+  values (the last four through the debug protocol, not by hand). Hover was last
+  checked on 8.0.0. Earlier versions were checked on 7.2.3 and 8.0.0. **Not
+  tried:** Windows and Linux, Grails 8.0.2, Micronaut applications, and the
+  `dbm-*`, `s2-*` and `asset*` commands. A Grails 8 application itself needs Java
+  21 or newer.
 - **A full JDK, 17 or newer** (not a JRE: the adapter uses the `jdk.jdi` module).
   The JDK your application runs on can be a different one.
 - **JDK discovery.** The debug adapter's JDK is searched in this order, and the
@@ -233,6 +233,8 @@ The application's log goes to an output channel — **Grails - Normal** for Run 
 | `grails.run.args` | `[]` | Extra arguments for `bootRun`. |
 | `grails.debug.adapter` | `groovy` | `groovy` uses the adapter in this extension. `java` hands the session to vscode-java-debug, which cannot bind a breakpoint in a `.groovy` file. |
 | `grails.debug.javaPath` | `""` | The `java` used to run the debug adapter. Defaults to the discovery order above. |
+| `grails.debug.evaluate.watchRunsCode` | `true` | Whether a Watch may run code in the application (see [Expressions](#expressions)). Watches are re-evaluated at every stop, so one with side effects runs again each time. |
+| `grails.debug.evaluate.timeoutMs` | `5000` | How long an expression run in the application may take before the debugger looks for what is blocking it. |
 
 Attach configurations also take `sourcePaths` (roots for resolving stack frames,
 defaulted from the project layout), `stepFilters` (packages to step over),
@@ -291,21 +293,48 @@ The count is of hits that would have stopped, so the second copy Groovy compiles
 of every line does not advance it. A hit count that cannot be read is reported on
 the breakpoint rather than ignored.
 
+## Expressions
+
+Watch, hover, the Debug Console, conditions and logpoint `{...}` all take Groovy
+expressions. What can be answered by **reading** the stopped frame is answered that
+way, with nothing run in the application:
+
+```
+total + 1      a / 8      x > 3 && user != null      user?.name ?: 'anonymous'
+items.size()   name.length()   list.isEmpty()   list[-1]   params.id == '5'
+```
+
+Names from the Grails scope work too: `params.action == 'index'` although `params`
+is not a local of anything on the stack. Decimal literals and `/` follow Groovy
+(`0.1 + 0.2` is `0.3`, `100 / 8` is `12.5`).
+
+What reading cannot answer — other method calls, closures, GORM, string
+interpolation — is **run in the application** with its own Groovy, in the Debug
+Console and (unless `grails.debug.evaluate.watchRunsCode` is off) in Watch:
+
+```
+label.toUpperCase()   items.find { it.active }   Book.countByTitle('x')   "t=${total}"
+```
+
+A bare field or method name means what it means in the source, `this` is the
+stopped object (the enclosing one inside a closure), and application classes can be
+named. While it runs, breakpoints are off, so the evaluation never stops on one.
+**A hover never runs code**, and an assignment is never run (change values in the
+Variables panel).
+
+Running code while the application is stopped can wait for a lock another stopped
+thread holds. After `grails.debug.evaluate.timeoutMs`, that thread alone is resumed
+to free it and the Debug Console says so: **the application is then no longer fully
+paused**. When nothing explains the wait (another stopped thread part-way through
+loading a class does this), the evaluation is reported as stuck with where it is;
+Continue lets it finish.
+
 ## Conditions
 
-The **Condition** box takes a comparison:
-
-```
-params.id == '5'      i > 3      user.name != null      w.count <= limit
-```
-
-Each side is a path or a literal — the same reading a hover does — so names from
-the Grails scope work here as well: `params.action == 'index'` is a condition
-although `params` is not a local of anything on the stack.
-
-`==` compares by value, the way Groovy's does. Anything that needs an expression
-compiled and run inside the application — a call, arithmetic, a closure — is
-reported on the breakpoint, and **that breakpoint then stops every time**. A
+The **Condition** box takes an expression, read as described above: comparisons,
+`&&` / `||` / `!`, arithmetic, `size()` and the like. Conditions do not run code in
+the application yet. One that would need to — a call, a closure — is reported on the
+breakpoint when it is set, and **that breakpoint then stops every time**. A
 condition quietly treated as false would be a breakpoint that never fires, which
 reads as a broken debugger rather than as a condition to rewrite.
 
@@ -370,6 +399,39 @@ opens the local exception context with setup guidance. Cancel the progress
 notification to stop a request; continuing or stepping the debugger also cancels
 it. Explanations suggest changes but do not edit files or execute application code.
 
+## For coding agents (MCP)
+
+The same debugger is an MCP server, so an agent such as Claude Code can debug a
+running Grails app itself: attach, set breakpoints, send a request, wait for the
+stop, read the stack and variables, evaluate, step and continue.
+
+```bash
+claude mcp add --transport stdio --scope project groovy-debug -- \
+  java --add-modules jdk.jdi -jar <path to>/groovy-dap.jar --mcp --workspace "$PWD"
+```
+
+`groovy-dap.jar` is in the extension's install folder
+(`~/.vscode/extensions/gaolei8888.grails-gradle-extension-<version>/dist/`) or in
+`dist/` of a build of this repository. Options:
+
+| Option | Default | |
+|---|---|---|
+| `--allow-port N` | `5005` | A JDWP port `attach` may use; repeat for more. |
+| `--allow-run-code` | off | Let `evaluate` run code in the app (calls, closures, GORM). Off, it only reads. |
+| `--workspace DIR` | current directory | The project: relative paths and default source roots. |
+
+Tools: `attach` (with `resume: false` the app is held at its start until
+`continue`, so start-up code can be stopped in too), `set_breakpoints`,
+`trigger_http` (sends the request in the background; a stopped app never answers a
+plain curl), `wait_for_stop`, `stack`, `variables`, `evaluate`, `continue`, `step`,
+`status`, `detach`. Only this machine can be attached to, and HTTP requests go to
+this machine only. Start the app with `./gradlew bootRun --debug-jvm`; a VS Code
+debug session on the same JVM cannot run at the same time (JDWP serves one
+debugger).
+
+Not yet: masking passwords and tokens in what is read, an automatic continue after
+a long stop, and pausing only the stopped thread.
+
 ## Development and tests
 
 Run `pnpm install`, `npm run build:server`, `pnpm test`, and `pnpm lint`.
@@ -381,6 +443,15 @@ environment overrides and test coverage.
 
 ## Known issues
 
+- **Step Into acts like Step Over once an inner call has returned.** On
+  `outer(inner(x))` it enters `inner` but not `outer`, and from a GSP it does not
+  reach a tag library or a template. Put a breakpoint inside the method, tag or
+  template you want to stop in.
+- **Step Into past the end of a GSP can stop in library code without source**
+  (`io.micrometer`, `org.sitemesh`, `org.apache.grails`). Press Continue.
+- **With Caught Exceptions on, an exception that escapes an action stops three
+  times**, the last time at line 0 of the controller. With only Uncaught Exceptions
+  on it does not stop at all, because Grails catches the exception itself.
 - **Step over once skipped code.** It was reported that after stepping over the last
   line of a service method back into the controller, a further step over skipped
   the remaining code. It could not be reproduced afterwards (several target
@@ -396,20 +467,22 @@ environment overrides and test coverage.
   the old jars are gone from the Gradle cache it can fail with `No profile found for
   name [rest-api]`. Delete `build/.dependencies` in the project to fix it. This is
   Grails CLI behaviour, not this extension's.
-- **Step into a `@Transactional` method enters it** (scripted runs on Grails 7.2.3
-  and 8.0.0, 2026-10-12; the same on 7.2.5 and 8.1.1, 2026-12-23). Inside a `.each` closure, Step Into stops in the closure
-  for the first iteration only and then continues past the loop; put a breakpoint in
-  the closure to stop on every iteration. Step Into relies on `sourcePaths` being the
-  project's source roots (the extension fills these in): with the application folder
-  itself as the only root, Step Into does not enter calls.
-- **Watch, hover, the Debug Console, logpoints and conditions read variable paths
-  only** (`a.b.c`, `list[0]`, `map['k']`); nothing is run in the application, and
-  `list.size()` is refused by name, with the reason. General expressions are not
-  implemented.
+- **Step into a `@Transactional` method enters it** (Grails 7.2.3 and 8.0.0,
+  2026-10-12; 7.2.5 and 8.1.1, 2026-12-23). Inside a `.each` closure, Step Into
+  stops in the closure for the first iteration only and then continues past the
+  loop; put a breakpoint in the closure to stop on every iteration. Step Into
+  relies on `sourcePaths` being the project's source roots (the extension fills
+  these in): with the application folder itself as the only root, Step Into does
+  not enter calls.
+- **Conditions and logpoints only read** (see [Expressions](#expressions)); an
+  expression there that would need code run in the application is refused, with the
+  reason. Watch and the Debug Console run such expressions; a hover never does.
+- **Comparing two different objects with `==` is refused** when reading (it would
+  run `equals()`); in the Debug Console it runs.
 - **Simple variable values can be changed in the Variables panel**: numbers,
   `true` / `false`, characters, strings and `null`, written as literals. A number
   put into a boxed or `Object` slot is made by running `valueOf` of one of the JDK
-  box classes in the application (the only code the debugger runs there). Not
+  box classes in the application. Not
   supported: objects and collections. **Editing from Watch (`setExpression`) is
   deferred.** Changing a value was seen working in a real VS Code window with the
   earlier adapter; which request VS Code sends for it is not known.

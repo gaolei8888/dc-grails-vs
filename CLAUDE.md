@@ -24,21 +24,30 @@
 Grails 应用(7 或 8),不要借用别的业务仓库。**目标是同时支持 Grails 7 与 Grails 8**
 (现状见下「Grails 7 / 8 支持」)。
 
-调试靶子已经建好、在**仓库外**(别放进来,会进 git 和 vsix):
-`~/Documents/work/dc/dc-grails-vs-target/dbgtarget` —— forge 生成的空白 Grails rest_api(原 7.2.3,2026-12-23 起 **7.2.5**),
-加了一个类级 `@Transactional` 的 service(方法体里含闭包)和一个调它的 controller。
-`GET /example` 触发。起法:`./gradlew bootRun --debug-jvm`(JDWP 5005,suspend=y)。
-要重建:`curl -sL -o app.zip "https://prev.grails.org/create/rest_api/com.example.dbgtarget?javaVersion=JDK_17"`,
-再把 `gradle.properties` 的 `grailsVersion` 改成 7.2.5(2026-12-23 时 `prev` 给的是 7.1.8;`latest` 已是 8.1.1,
-对 `JDK_17` 返回 400)。注意 forge 已迁到 Apache,`javaVersion` 要写 `JDK_17` 不是 `17`。
+调试靶子在**仓库外**(别放进来,会进 git 和 vsix),根目录 `~/Documents/work/dc/dc-grails-vs-target/`。
+**Grails 7 与 8 两个都在这台机器上**(2026-12-23 核对),起法都是 `./gradlew bootRun --debug-jvm`(JDWP 5005,suspend=y):
 
-第二个靶子(Grails 8,同样在**仓库外**):
-`~/Documents/work/dc/dc-grails-vs-target/dbgtarget8` —— 空白 Grails rest_api(原 8.0.0,2026-12-23 起 **8.1.1**),形状同
-`dbgtarget`,另加 service 方法 `nestedMethod`、controller action `nested()` 和 `/nested` 的
-URL mapping。`GET /example`、`GET /nested` 触发。起法同样是 `./gradlew bootRun --debug-jvm`
-(JDWP 5005,suspend=y)。要重建:
-`curl -sL -o app.zip "https://latest.grails.org/create/rest_api/com.example.dbgtarget?javaVersion=JDK_21"`
-—— 这里要写 `JDK_21` 不是 `21`。
+- `dbgtarget` —— forge 生成的空白 Grails rest_api(原 7.2.3,2026-12-23 起 **7.2.5**,Gradle 8.14.8),加了一个类级
+  `@Transactional` 的 `ExampleService`(`plainMethod` 标 `@NotTransactional`,`transactionalMethod` 方法体里含 `each` 闭包)
+  和调它的 `ExampleController.index`。`GET /example` 触发。没有 `/nested`(404)。要重建:
+  `curl -sL -o app.zip "https://prev.grails.org/create/rest_api/com.example.dbgtarget?javaVersion=JDK_17"`,
+  再把 `gradle.properties` 的 `grailsVersion` 改成 7.2.5(2026-12-23 时 `prev` 给的是 7.1.8;`latest` 已是 8.1.1,
+  对 `JDK_17` 返回 400)。
+- `dbgtarget8` —— 空白 Grails rest_api(原 8.0.0,2026-12-23 起 **8.1.1**,Gradle 9.9.4),形状同 `dbgtarget`,另加 service 方法
+  `nestedMethod`(嵌套闭包)、controller action `nested()`、`/nested` 的 URL mapping,以及 `ApplicationController.index` 里的
+  `int a = 300`。`GET /example`、`GET /nested` 触发。要重建:
+  `curl -sL -o app.zip "https://latest.grails.org/create/rest_api/com.example.dbgtarget?javaVersion=JDK_21"`
+  —— zip 解出来的目录叫 `dbgtarget`,要改名成 `dbgtarget8`;`latest` 给的版本会往前走。
+
+`javaVersion` 要写 `JDK_17` / `JDK_21`,不是 `17` / `21`;forge 已迁到 Apache,`start.grails.org` 只剩跳转页。重建只得到空白骨架,
+上面的 service / controller 要自己补。
+
+**历史:另一台开发机上的副本(2026-10-25)**。那台机器上该目录原本不存在,只重建了一个 `dbgtarget8`(Grails 8.0.0、Gradle 9.8.0),
+按旧描述**重写**:`ExampleService` 是 `compute` 与 `nestedMethod`,`GET /example` 返回 `{"result":6}`,`GET /nested` 返回
+`{"result":10}`(已启动实测,200),没有补 `int a = 300`。所以下文 2026-10-25 – 2026-11-08 的记录(E7、MCP、`mcptarget`)用的是那一份:
+行号、闭包编号、命中次数都与「Grails 7 / 8 支持」里的不同,不能直接对比。当时那里没有 Grails 7 靶子,`latest` 对
+`javaVersion=JDK_17` 也返回 Grails 8.0.0(2026-10-25 实测),`prev.grails.org` 是后来才用上的。在那份上还实测过:`components`、
+`dependentComponents`、`model`、`dependencyManagement` 四个任务报 `Selection failed`,`help` 正常。
 
 ## 当前状态(2026-09-06)
 
@@ -91,6 +100,7 @@ attach 模式下不需要解析 Groovy:`ReferenceType.locationsOfLine(n)` 就是
 | logpoint、命中次数 | 0.1.10 | harness |
 | step into 进 `@Transactional`;**行断点全装 location** | 0.1.11 | harness |
 | 条件断点(**只做比较**) | 0.1.11 | harness |
+| **表达式求值第一阶段(E1)**:Watch / Debug Console / hover / 条件 / logpoint 支持运算、`&& \|\| !`、三元 / Elvis / `?.`、`size()` / `length()` / `isEmpty()`(读字段,不执行代码) | 0.1.32 | `verifyProtocol`(假帧 + 纯 Java e2e);真实窗口(2026-11-08,8.0.0;2026-12-23,7.2.5 / 8.1.1) |
 | setVariable | 0.1.12 | harness |
 | step assist 按线程分开 | 0.1.13 | harness |
 | **`.gsp` 断点** | 0.1.14 | harness |
@@ -102,6 +112,9 @@ attach 模式下不需要解析 Groovy:`ReferenceType.locationsOfLine(n)` 就是
 | Grails 8 支持、launch 配置 `Grails: Debug App`、JDK 自动发现、status bar 只在 Grails 工作区显示 | 0.1.31 | 脚本驱动 + 真实窗口(见「Grails 7 / 8 支持」「已修(2026-10-11)」) |
 | 调试类型改名 `groovy-dap`(**破坏性**:新配置写 `"type": "groovy-dap"`;旧 `"type": "groovy"` 在没有别的扩展占着 `groovy` 时靠兼容别名继续可用,装了 Code Groovy 的机器上仍必须改) | 0.1.31 | 真实窗口(扩展能激活);合并时 `lib/explain-exception.js` 的 tracker 也跟着改 |
 | `continued` 事件先于 resume(其它线程不再卡在 PAUSED)、冷 JVM 下 stepIn 的 juli 排除、逐变量读局部变量 | 0.1.31 | `verifyProtocol` + 真实窗口(`continued`);juli:7 / 8 冷热 trace(合并前) |
+
+表里只写 harness 的断点、单步、异常断点、GSP、条件、logpoint、`setVariable`,2026-12-23 又在真实窗口里用 0.1.32 验过(war 里的 GSP 除外),
+哪些是真实按键、哪些经 DAP 请求,见「0.1.32 在 7.2.5 / 8.1.1 上的复验」。
 
 ### 最容易再踩一次的几个坑
 
@@ -176,8 +189,8 @@ Grails 7.2.3 与 8.0.0 在每个用例里的 file:line 序列**完全一致**,�
    (`env -i` 启动)、双启动保护、工具栏单步,见「已修(2026-10-11)」第 8、9 条与下面的「真实窗口单步」。
    同日又用 dc-octo(dco)在装了「工作区当前树」构建的 vsix 的真实窗口里验了第 11、12 条的两个修复(见「已修
    (2026-10-11)」)。
-   **仍未验**:F5、F10/F11 按键(测试者按不了)、hover、Windows / Linux 路径;暂停时点 Stop(已知限制,见「未修」);
-   单步之后再 Continue 的路径。
+   F5、F10/F11 按键当时没验(测试者按不了),**2026-12-23 已验**(见「0.1.32 在 7.2.5 / 8.1.1 上的复验」);hover 2026-11-08 在 8.0.0 上验过。
+   **仍未验**:Windows / Linux 路径;暂停时点 Stop(已知限制,见「未修」);单步之后再 Continue 的路径。
 2. Micronaut 变体(文档说要 JDK 25)。
 3. 依赖插件的命令:`dbm-*`、`s2-*`、`asset*`。
 
@@ -185,7 +198,7 @@ Grails 7.2.3 与 8.0.0 在每个用例里的 file:line 序列**完全一致**,�
 
 ### 升级到 Grails 7.2.5 / 8.1.1(2026-12-23,脚本驱动)
 
-上面各节的 7.2.3 / 8.0.0 数据是历史记录,保持原样。
+上面各节的 7.2.3 / 8.0.0 数据是历史记录,保持原样。本节升级前后的对比用的是 `2298b8a` 的代码,即 **0.1.31**(还没有合并 0.1.32)。
 
 | | 7.x | 8.x |
 |---|---|---|
@@ -210,16 +223,38 @@ Grails 7.2.3 与 8.0.0 在每个用例里的 file:line 序列**完全一致**,�
   8.1.1 停 `4 7 9 10 13 13 15 16 17`(全对)。没有注释 / 多行 scriptlet 的页面在 7.2.5 上正确。`lineNumbers` 仍是 0 基 `int[]`。
 - **坑:`grailsw` 的 `build/.dependencies` 缓存只跟 `build.gradle` 比时间戳**。只改 `gradle.properties` 的 `grailsVersion`
   时它继续用旧版 profile;Gradle 缓存清掉旧 jar 之后报 `No profile found for name [rest-api]`。删掉这个文件即可。
-- **没验**:真实 VSCode 窗口、`pnpm test:editor`(靶子 `../grails-dap-testbed/dapspike` 本机不存在)、数据断点、异常断点、
-  GSP 单步、8.0.2、Micronaut 变体、`dbm-*` / `s2-*` / `asset*`、Windows / Linux。
+- **这一轮没验**:真实 VSCode 窗口、`pnpm test:editor`、数据断点、异常断点、GSP 单步 —— 同日在 0.1.32 的代码上补验了,见下一节;
+  8.0.2、Micronaut 变体、`dbm-*` / `s2-*` / `asset*`、Windows / Linux 仍没验。
+
+### 0.1.32 在 7.2.5 / 8.1.1 上的复验(2026-12-23,真实窗口 + 脚本驱动)
+
+代码是 `1b3bf67`(**0.1.32**);隔离的 VS Code 1.151.1,JDK 21.0.10,macOS。除非注明,7.2.5 与 8.1.1 结果相同。
+
+- **自动检查**:`verifyProtocol` 76 过 / 0 失败,`pnpm test` 37 / 37,lint 0 error / 12 warning。
+- **`pnpm test:editor`**:两个版本都 4 / 4。默认靶子 `../grails-dap-testbed/dapspike` 本机不存在,用的是两个靶子的副本加上 fixture。
+  7.2.5 第一次是 3 / 4:macOS 上变量面板的右键菜单是**系统原生**的,Playwright 看不见;在隔离 profile 里设
+  `"window.menuStyle": "custom"` 之后通过。**`scripts/test-editor.js` 还没有这个设置**(未修)。
+- **真实窗口、真实按键 / 点击**:F5 启动、Shift+F5 停止、status bar 的 Debug / Stop、断点与局部变量、F10、F11(进 `@Transactional`
+  与闭包)、Shift+F11、Caught Exceptions 勾选框与异常弹窗、GSP 断点、GSP 正文里 F10 与 Shift+F11 出去、变量面板菜单的数据断点(写)。
+- **真实窗口里,但经 DAP 请求或断点 API(不是手点)**:数据断点(读 / 写)、`evaluate`、条件、logpoint、`setVariable`。
+- **只用脚本驱动的客户端**:S1–S10 单步与上一节(0.1.31 的代码)相同(S6 / S7 只在 8.1.1 上);taglib 里的断点,以及从 taglib
+  step out 回到页面。
+- **GSP 行号**:带注释与 scriptlet 的页面在 7.2.5 上漏停(上游 #17180),8.1.1 全对,与上一节一致。
+- **发现三个缺陷**,都没修,见「未修」开头三条。两个 Grails 版本上一样,所以不是升级带来的;多半早于 0.1.32,但**没有在旧版本上测过**。
+- **是行为,不是缺陷**:只开 Uncaught 时,action 抛异常返回 500 也不停,因为 Grails 自己捕获了它;在 JDK / Groovy 运行时内部抛出的异常,
+  停在 controller 那一行,不是 service 那一行。
+- **没验**:UI 里的鼠标悬停、在 Debug Console / Watch 里打字、双击改值(前两项 2026-11-08 在 8.0.0 上验过)、这两个版本上的 MCP 入口、
+  AI 在线生成、war 里的 GSP、8.0.2、Micronaut、`dbm-*` / `s2-*` / `asset*`、Windows / Linux。
 
 ### 还没做 / 已知限制
 
 - **本轮已补编辑器 UI 回归**：Attach 输入框、GSP gutter 断点/单步、变量面板右键数据断点、
   真实异常上下文与无模型流程。其余功能不因此视为全部完成 UI 回归。
-- **macOS / Linux 的进程管理分支从没执行过**(`lsof` / `ps` / `SIGKILL`)。owner 说他来验。
-- **表达式求值**(条件断点的完整形态、Debug Console 的 repl)仍属 T2 —— 需要在目标 VM 内
-  编译执行 Groovy。目前只做比较与路径读取。
+- **Linux 的进程管理分支从没执行过**(`lsof` / `ps` / `SIGKILL`)。macOS 上 Stop 已在真实窗口验过(2026-10-12、2026-12-23),
+  但 `SIGKILL` 兜底有没有走到没核。
+- **表达式求值**:设计见 `docs/2026-10-26-expression-evaluation-design.md`。**第一阶段(E1)已做**:
+  `jdi/Expression.java`,在适配器这一侧读帧求值,不在目标里执行任何代码(见「已修(2026-10-26)」第 4 条)。
+  **第二阶段的 E3 / E4 / E6 已做**(`jdi/TargetEvaluator.java`,见「已修(2026-10-26)」第 5、6 条);E7 在 Grails 8 上脚本驱动验过,真实窗口 2026-11-08 验过(8.0.0);E5(条件 / logpoint 执行代码)未做。
 - **预编译 GSP 不存在**:Grails 7.2.3 没有 `compileGsp` 任务,war 里是页面源码(§7.11)。
 - **Watch 里改值(`setExpression`)延后**:合并 origin/dev 时有意没有带入本地的实现(能力不广告);Variables 面板的 `setVariable` 可用。
 - **AI 在线生成尚未实测**：本轮隔离 VS Code 没有可用模型/账号，不能将模拟 provider 算成在线验证。
@@ -251,7 +286,7 @@ owner 问过。结论是**不要再做一个聊天框**(那是 Copilot 的活),�
    见文档 §7.4):断点能下并转实心、闭包类加载后自动补装、变量面板正确、单请求总停顿 4 次
    (去重生效)、多线程并发命中互不干扰。JVM 是 JDK 25。那一轮暴露并修掉了 4 个 harness
    不可能发现的缺陷(裸 `gradlew.bat`、变量面板静态字段、toolchain、Stop 不杀应用 JVM)。
-   仍未验:编辑器里的单步手感(没按过 F10/F11)。
+   F10/F11 按键 2026-12-23 已在真实窗口验过(0.1.32,7.2.5 / 8.1.1)。
 2. **无法复现,成因不明**:「从 service 方法末行 step over 回到 controller 后再按一次会跳过
    剩余代码」这条,2026-08-31/09-01 用 9 种靶子形状(6 个合成 + 3 个真实 Grails 7.2.3)、
    两个 adapter 版本(HEAD 与记录该缺陷的 `15bf219`)、JDK 21 与 25 全部跑过 —— **每次都正确**。
@@ -277,9 +312,11 @@ owner 问过。结论是**不要再做一个聊天框**(那是 Copilot 的活),�
   自己没法调。其余理由(启动延迟、vsix 体积、JDI 是 Java API)见文档 §10
 - 目标结构:`extension.js`(Grails 专属)+ `server/`(面向通用 Groovy,对 Grails 零依赖,
   将来可零重构抽走)→ `dist/groovy-dap.jar` 打进 vsix
-- **读的那一侧一行代码都不跑**(hover / logpoint / 条件 / 变量面板 / 数据断点)。
-  **唯一的例外是 setVariable 造装箱值时调 `Integer.valueOf`**(只限 8 个 JDK 装箱类,`INVOKE_SINGLE_THREADED`),
-  理由与边界见 §7.8;`WriteChecks` 里有检查把「目标里只跑过这 8 个类的 valueOf」钉住
+- **读的那一侧一行代码都不跑**(hover / 变量面板 / 数据断点;条件与 logpoint 目前也只读)。
+  **2026-10-26 用户同意改写这条决策**(设计稿 §4.5、§7):**用户主动输入的表达式**(Debug Console;Watch 默认也算,
+  attach 参数 `evaluateWatchRunsCode: false` 可关)在第一阶段读不出来时,可以在目标里执行,且只经由
+  `TargetEvaluator`(目标自己的 `GroovyShell`)这一条路径。hover 永远不执行。setVariable 造装箱值的 `valueOf` 例外照旧
+  (只限 8 个 JDK 装箱类,`INVOKE_SINGLE_THREADED`,理由与边界见设计文档 §7.8,`WriteChecks` 钉住);第二阶段的执行由 `GroovyEndToEndChecks` 覆盖。
 - 编译与运行都需要 `--add-modules jdk.jdi`(该模块不在默认根模块集合中)
 - **发布到 Marketplace** —— vsix 体积是真实约束。2026-10-12 移除 QA 之后实测(`vsce package --no-dependencies --pre-release`):
   vsix 155,076 字节、15 个文件(移除前、并入 origin/dev 之后是 3,381,267 字节、147 个文件,大头是 `dist/qa-browser` 里的 Playwright driver);
@@ -297,8 +334,132 @@ owner 问过。结论是**不要再做一个聊天框**(那是 Copilot 的活),�
 - **测试数**:合并前本地 `verifyProtocol` 有 46 个块、45 项通过;合并后 45 个块、**44 项通过 / 0 失败**。删掉或改写的本地检查:`PathExpression` 文法表(被「调用 / 运算符 / 闭包按名字拒绝」+「引号内字符不算运算符」取代);200 元素上限的求值检查(origin/dev 的求值没有这个上限);「过期帧是错误不是异常」(单元层;e2e 里仍有 stale frame 检查);`ValueParser` 的 100 多行字面量表(十六进制、`L` 后缀、转义、范围措辞……origin/dev 的 `ValueFactory` 没有这些,换成 32 行 `ValueFactory` 表);「装箱 `Integer` 被拒」「`Reference` 被拒」两条拒绝检查(origin/dev 允许,改成正向检查);合成名 / `final` 字段 / 被截断元素的拒绝(origin/dev 的代码里没有这些,`final` 由 JVM 拒绝,e2e 里验过);`setExpression` 检查(延后);JDI `InvalidTypeException` / `ClassNotLoadedException` 的专门措辞(origin/dev 统一报 `could not set ...: <异常>`)。新增:引号内运算符字符、不可读局部变量的求值消息、`valueOf` 钉住、`continued` 覆盖 `stepIn`、条件 / hit count / logpoint 的 e2e。
 - **合并后的脚本驱动复验**(2026-10-12,JDK 21.0.10,jar 101334 字节;scratchpad 里的 S1–S10 harness,`sourcePaths` 取扩展 `defaultSourcePaths` 的 artefact 目录;每个场景冷启动一次 `bootRun --debug-jvm`,S3、S6 另有热的第二遍):**两个靶子的 file:line 序列相同**(`dbgtarget` 7.2.3 与 `dbgtarget8` 8.0.0;除闭包编号 `closure2` 对 `closure3`;7 上的 `/nested` 返回 404,S6 / S7 不适用)。与合并前记录(本地 adapter)比:S4、S5a、S5b、S9 相同(8 上 S7 也相同),**其余不同,且是 origin/dev 的 step over / step into 设计带来的**:S1 方法返回后停在调用方**下一行**(10),不是调用行中段(9);S2 `stepIn` **能进入** `@Transactional` 方法(`$tt__transactionalMethod` 21、22、`closure:23`、25),此前是已知限制;S3 / S6 `stepIn` 进 `.each` 闭包停在 `closure:23`(冷、热一致),但**只停第一次迭代**(i=1),此前 i=1,2,3 都停;S10 同 S1。S3 一个请求含断点共停 5 次(合并前记录是 7 次)。**用户已于 2026-10-12 明确接受这一 stepIn 行为变化。**冷 JVM 下 stepIn 仍进闭包(`closure3.doCall:23`)。stepIn 要求 `sourcePaths` 是扩展传的源码目录。**注意**:harness 若把应用根目录当作唯一的 `sourcePaths`,origin/dev 的 step into 什么调用都不进(包过滤器是按 `sourcePaths` 下的目录名建的);扩展本身传的是 artefact 目录,不受影响。
 - **没验证**:真实 VSCode 窗口(合并后的 evaluate / 改值 / 条件 / logpoint / 数据断点 / GSP / 异常解释 / 状态栏 / launch 配置);F5、F10/F11、hover;Windows / Linux。GSP、数据断点没有任何 server 侧测试覆盖到合并后的行为(node 单元测试 23 项,2026-10-12 加兼容别名后实跑全部通过:异常解释 + GSP 语法 + 兼容别名 8 项;GSP 5 项要 `VSCODE_BUILTIN_EXTENSIONS`)。
+  **更新(2026-12-23)**:除 hover 与 Windows / Linux 外,这些已在真实窗口里用 0.1.32 验过,见「0.1.32 在 7.2.5 / 8.1.1 上的复验」;
+  异常解释只到上下文与无模型流程。
 
 ## 已知缺陷
+
+### 已做(2026-10-31):调试器的 MCP 入口(T3.1 / T3.2)
+
+`java --add-modules jdk.jdi -jar dist/groovy-dap.jar --mcp [--allow-port N]... [--allow-run-code] [--workspace DIR]` ——
+给编程智能体用的 MCP(stdio)服务,11 个工具,进程内驱动**不改动的** `DebugSession`。实现、与设计稿的差异、验证见
+`docs/2026-10-11-ai-facing-mcp-design.md` §11(用户定下:先做独立 MCP,不做 VS Code 注册)。要点:`attach` 的 `resume: false`
+把应用挂在启动处,下完断点 `continue` 才放行;`evaluate` 默认只读(按 hover 走),`--allow-run-code` 才在应用里执行;只连本机、
+端口白名单、HTTP 只发本机。`verifyProtocol` 72 项(含 `McpChecks` 5 项);打包 jar 经真实 stdio 驱动 `dbgtarget8` 两种模式各
+15 项全过。jar 170 KB。**未做**(T3.3):脱敏、看门狗、只挂起命中线程;(T3.5)扩展里的「复制 MCP 配置命令」。
+README 有「For coding agents (MCP)」一节。
+
+**接入测试(2026-11-01)**:靶子副本 `~/Documents/work/dc/dc-grails-vs-target/mcptarget`(`dbgtarget8` 加一个埋好的定价 bug:
+BootStrap `loadDiscounts(GOLD: '0.20')` 存的是 String 键,`PricingService.priceFor` 用枚举 `Tier.GOLD` 查,`?: 0` 把折扣吞成 0;
+`GET /price?customer=vip-ann&amount=100` 返回 100 而不是 80)。在该目录 `claude mcp add --scope project groovy-debug -- java ... --mcp
+--workspace <dir>` 写了 `.mcp.json`;用 `claude -p --mcp-config .mcp.json --strict-mcp-config`(只给 MCP、`./gradlew`、读文件,禁 Edit/Write)
+起一个不知道答案的 agent。**第一次**(提交 ce2d03d 的 jar):根因找对,34 轮、69 s、$0.44,但绕了路 —— `BigDecimal` / 枚举只显示
+`(id=…)`、map 条目看不出键的类型(靠猜 `this.discounts.head.key`)、`discounts[tier]` 只报 "cannot index"。**修了这三条**(见下)后
+**第二次**:25 轮、$0.41,`variables` 里 `keyType: java.lang.String` 加 `evaluate discounts[tier]` → `null` 直接给出答案,没有绕路。
+两次都由 agent 自己起 `bootRun --debug-jvm`、`attach(resume:false)` 停住启动代码、`trigger_http` + `wait_for_stop`、`detach`。
+**它报的剩余摩擦**:~~启动期的停住被误当成请求触发的~~、~~应用没起好就 `trigger_http`~~、~~`continue` 带 `waitMs` 时裸返回
+`running_timeout` 像失败~~、~~`attach` 不等端口~~(都已修,见下一段;**更正**:`attach` 原本就重试 15 s,只是写死且没告诉 agent,「碰巧赶上」的说法不对)。Bash 沙箱拒绝 `&` / 重定向是 agent 那边的权限,不是我们的。
+
+**停住的来源与端口检查(2026-11-04,`verifyProtocol` 75 项,连跑 3 次全过)**:`wait_for_stop` / `continue` / `step` 的停住结果多两个字段:`servingHttp`(该线程栈上有
+`doFilter` 或 `*Servlet*.service` 帧,JDK HttpServer 走 `doFilter`)、`pendingHttp`(`trigger_http` 发出、还没回应的 id);`servingHttp` 为 false 而有未回应请求时带 `note`,说这多半是启动或后台代码。
+**这是按栈推断,不是精确归属**:请求转给别的线程(`@Async`)时 `servingHttp` 是 false;多个请求同时未回应时分不出是哪个;不是经 `trigger_http` 发的请求,`pendingHttp` 里没有。
+`trigger_http` 先试连端口:没人监听就立刻报错、什么都不发、不进 `status` 记录(应用还被 `resume: false` 挂着时,错误会让它先 `continue`);应用停住时发送,`note` 说明 `continue` 之前没有回应,且此时 `wait_for_stop` 只会返回那次旧停住。
+脚本经 stdio 驱动 `mcptarget`(Grails 8,JDK 25.0.2):启动前、挂起时的 `trigger_http` 立即报错(≤0.01 s);`loadDiscounts:8` 与它的闭包 `servingHttp: false`;`priceFor:13` `servingHttp: true`、`pendingHttp: ["r1"]`;响应 200。
+**未验证**:那约 15 s 的挂起没有复现,成因未确认(转录已不在);端口已绑定但应用还不应答的阶段,这个修改管不到。「启动停住 + 未回应请求」的 `note` 只在 e2e 的纯 Java 靶子上验过 —— Grails 上 BootStrap 运行时端口还没监听,请求发不出去。
+
+**`attach` 等待与超时说明(2026-11-05,`verifyProtocol` 76 项,连跑 3 次全过)**:`attach` 多一个 `waitMs`(默认 30000,上限 55000,原来写死 15 s),工具说明和 instructions 写明它会一直试到端口打开;`running_timeout` 带上 `pendingHttp` 与 `note`(说明不是失败、哪些请求还没回应,或没有请求在路上)。
+
+**第三次真实 agent(同命令同提示词,2026-11-05)**:根因找对,**36 轮、178 s、$0.47,数字没有比第二次(25 轮、$0.41)好**。单次样本,没有重复;178 s 里有 agent 自己选的 `continue(waitMs: 50000)` 整整等满 50 s;轮数里有它自己加载 skill、被本机 hook 挡的一次 Glob、读 BootStrap 启动期的额外调查。行为上:一次调试器错误都没有,`attach` 第一次就成功,没有误判停住来源、没有过早 `trigger_http`,它自己说 `servingHttp` / `pendingHttp` 分清了哪次停住属于哪个请求。没有留下进程。
+**它报的新摩擦(未修)**:`evaluate` 的说明没写 `map[key]` 及键的比较规则,它不敢信 `null`,多走一步看真实的 `rate`;只读模式下不能 `tier.equals('GOLD')` / `containsKey`;一行绑两处只在 `status` 日志里看得到,`set_breakpoints` 的结果里没有;没有「应用已就绪」的信号,于是等满 50 s;`http` 的 `ms` 含断点停住的时间(17056)。
+**修了其中两条(2026-11-07,未提交时 `verifyProtocol` 76 项)**:`evaluate` 的说明写明 `map[key]` 的规则(数字 / 布尔 / 枚举键按 Groovy `get` 比较,找不到是 `null`;
+带引号的字符串键找不到仍报错);`status` 多一个 `listening`(8080 和 `trigger_http` 用过的端口是否接受连接),`running_timeout` 的 `note` 说端口是否在听。
+**0.1.32(pre-release)用户报告已于 2026-11-08 在自己的终端发布**(Claude 这边 `verify-pat` 仍报 `TF400813`,读不到用户的凭据;发布后立刻 `vsce show` 仍只列到 0.1.31(审查中);之后 `vsce show` 已列出 **0.1.32,pre-release,2026-11-08 21:48 UTC —— 已确认**,**别重复发布**;仍未核实从 Marketplace 实际装到的就是它)。准备过程:`package.json` 0.1.32,CHANGELOG 新增一节;`npm test` 37 项全过(`pnpm test` 在 pnpm 11 下因
+`ERR_PNPM_IGNORED_BUILDS` 起不来,与本仓库无关;VS Code 现在在 `~/Downloads/Visual Studio Code.app`,GSP 测试的 `VSCODE_BUILTIN_EXTENSIONS` 要指那里);
+lint 0 error / 12 warning;`.vscodeignore` 加了 pnpm 11 生成的 `pnpm-workspace.yaml`(否则进 vsix)。vsix 15 个文件,已装进那个 VS Code。
+**真实窗口验证**(dco 经脚本驱动 —— 会话里的 dco MCP 断开,另起 `dco mcp` 转发;`mcptarget`,Grails 8.0.0,JDK 25.0.2):状态栏 Debug 启动 → 启动期停在
+`loadDiscounts:8`(BootStrap 调用)、再停闭包 → Continue → 请求停在 `priceFor:13`;Variables `amount = 100`、`tier = GOLD`、`this.discounts` 展开为 `GOLD = 0.20`;
+Watch `amount * 2 = 200`、`discounts[tier] = null`、`discounts['GOLD'] = 0.20`;Debug Console `customer.toUpperCase()` → `"VIP-ANN"`、`tierOf('bob')` → `STANDARD`(在应用里执行);
+悬停 `amount` 显示 `100`;Continue 后响应 `{"customer":"vip-ann","price":100}`;Stop 后 5005 / 8080 释放。断点在附加时就已绑定(没看到先空心),因为类已加载。
+**驱动时的坑**:这台 VS Code 开着 Vim 模式,命令面板没打开时打的字会进编辑器(出过一次,缓冲区被标改动,已 Revert,磁盘文件 md5 未变);dco 不认 F5 / F9 等功能键;
+`type_text` 在 Debug Console 输入框里会打两遍,用剪贴板 + `cmd+v`。**未验证**:F5 键本身、Grails 7(这两项 2026-12-23 已验)、Windows / Linux。
+**已知的不稳定(未修)**:`GroovyEndToEndChecks` 的「求值被锁挡住、恢复持锁线程」检查在机器满载时(load 32 / 10 核,有虚拟机在跑)约 3/9 失败:
+预热求值受 `evaluateTimeoutMs: 1000` 约束,冷 Groovy 编译超时。改成 3000 仍在 10 次里失败 2 次,改动已撤回。说明满载时 Debug Console 第一次求值也可能超过默认 5 s。
+
+**这次的修改**(`verifyProtocol` 73 项,连跑 3 次全过;新 e2e 靶子 `Prices`):`BigDecimal`(含超出 long 的,读 `intVal`)、`BigInteger`
+(`signum` + `mag`)、枚举(`java.lang.Enum.name`)按值显示,读字段不调用;`BigDecimal` / `BigInteger` 是叶子(不再能展开内部字段)。
+map 条目多一个 `keyType`(DAP variable 的额外字段,MCP `variables` 透传);非 String 键的名字带类型,如 `STANDARD (Prices.Tier)`、
+`7 (Integer)`,String 键仍是裸名(`params` 不变)。`map[key]` 的键是枚举 / 装箱值 / int 字面量时遍历条目比较(这几类的 `equals`
+不用跑就知道),**找不到返回 `null`**(与 Groovy 一致);其它对象键拒绝并说明要跑 `equals()` / `hashCode()`(可执行,
+`--allow-run-code` / Debug Console 会转给 `TargetEvaluator`)。字符串键的行为没变(找不到仍报错)。**未验证**:真实 VS Code 窗口里的显示。
+
+### 已修(2026-10-26)
+
+1. ~~**`configurationDone` 放掉刚宣布的断点停止**~~ —— 现象:收到 `stopped`,但 `stackTrace` 是空的(线程其实在跑)。
+   最早表现为新加的 `stepOut` e2e 偶发失败(约 16 次里 4 次,之后 65 次没再出现)。**根因**:`suspend=y` 目标的启动挂起
+   以 `VMStartEvent` 事件集送达,事件循环在 attach 时就把它恢复了(临时日志确认,`configured=false`);`onConfigurationDone`
+   先回响应、再 `resumeTarget()`,后者恢复「当前挂着 VM 的事件集」—— 目标若在 `configurationDone` 之前、或在回响应与恢复之间
+   撞上断点,恢复的就是那个断点的事件集。**证据**:在回响应与恢复之间注入 300ms 延迟,6 个停在断点的 e2e 全部稳定失败,报错相同。
+   **修法**:`onConfigurationDone` 不再恢复任何东西(那次恢复正常情况下本来就是空操作)。新增确定性的回归检查
+   (`configurationDone does not resume a stop that was already announced`:放行目标、等到 `stopped`、再发 `configurationDone`、取栈),
+   旧代码上稳定失败,修复后通过。修复后 `verifyProtocol` 连续 20 次全过,满 CPU 负载下 10 次全过。**未验证**:真实 VSCode / Grails 靶子。
+2. ~~**启动期断点可能会漏**~~(2026-10-31 已修)—— 事件循环原来在 attach 时就恢复 `VMStart` 事件集,于是 attach 到
+   `setBreakpoints` 之间执行的代码不会停。**更正此前的说法**:这**不是**「`BootStrap` 断点停不住」—— VS Code 在 attach 后几毫秒内
+   就下断点,主类加载都比它慢(实测:先下断点再等,`main` 第一行照样停住),Grails 的 `BootStrap` 更是几秒后才跑。真正受影响的是
+   **慢客户端**:一个 attach 之后过几秒才下断点的 agent(MCP 入口就是这样),应用会先跑过去。**修法**:`VMStart` 事件集在
+   `configurationDone` 之前**留着不放**(`startSet`,与 `configured` 同受 `startLock` 保护),`configurationDone` 只恢复它。
+   **行为变化(用户同意)**:目标在 `configurationDone` 之前不运行,所以下断点时类往往还没加载,断点先是未验证、类加载时再绑上。
+   测试相应改了:`attachAndHit` / `attachOnly` 不再在下断点前等目标打印 ready;新检查「慢客户端」:attach 后等 1.5 s 才下
+   `main` 第一行的断点,旧代码上目标已经跑过去(检查失败),新代码上停在第 3 行。`verifyProtocol` 67 项连跑 5 次全过;
+   E7 脚本用新 jar 在 `dbgtarget8` 的真实 `bootRun --debug-jvm` 上 24 项全过。**未验证**:真实 VS Code 窗口。
+   **顺带发现(未修)**:`BreakpointBinder` 先扫已加载的类、再建 ClassPrepare 请求;一个类恰好在两步之间加载,断点就永远绑不上
+   (改测试的中间状态里旧代码因此超时过)。启动阶段现在不会再遇到(VM 挂着);运行中的应用理论上仍可能。
+3. **发现,未处理:目标退出后 `disconnect` 可能没有响应。** `run()` 每读完一条请求检查一次 `running`;若处理某条请求期间目标退出,
+   循环直接结束,之后的 `disconnect` 不会被读到。只在人为注入延迟时看到;VSCode 对没有响应的 disconnect 有超时。
+
+4. **表达式求值第一阶段(E1)**(新增,不是修复)—— `jdi/Expression.java`:手写递归下降解析器 + 语法树,在适配器侧
+   读帧求值。支持:数字 / 字符串 / `true` `false` `null` 字面量;`+ - * / %`(Groovy 数字规则:小数字面量与 `/` 是
+   `BigDecimal`,`0.1 + 0.2` 得 `0.3`,`100 / 8` 得 `12.5`);字符串 `+` 拼接;比较;`&& || !`(短路);三元、Elvis、`?.`;
+   负下标、算出来的下标;`size()` / `length()` / `isEmpty()` 与 Groovy 真值 —— 都**读字段**(`ArrayList` / `HashMap` 的
+   `size`、`HashSet` 的 `map`、Grails `params` 的哈希表),不调用。纯路径表达式仍返回目标自己的值(类型、可展开与原来一致)。
+   **拒绝**(按名字):其它方法调用、`new`、闭包、赋值、`in` / `as` / `..` / `<<` 等、GString 插值、两个不同对象的 `==`
+   (那要跑 `equals()`)、对象参与运算。替换了 `onEvaluate`、条件断点(**`Condition` 已删**,条件写错时下断点就在
+   断点 message 里说明原因)、logpoint 的 `{…}`。`PathEvaluator` 只剩 `resolveRoot` / `step`。
+   **行为变化**:原来对象与字面量的 `==` 一律按身份比较(于是 `status == 'ACTIVE'` 对枚举永远是 false),现在报「需要执行
+   `equals()`」,条件断点因此会停并在 Debug Console 说明。**已知限制**:GString、
+   `asBoolean()` 重写看不到(普通对象一律算 true)。(`BigDecimal` 超出 long、整数键的 map 两条限制 2026-11-01 已去掉,见「已做(2026-10-31)」后的接入测试一段。)**验证**:`verifyProtocol` 57 项(假帧单元 + 纯 Java
+   目标 e2e:Watch `x + 2`、`s.length()`、`list.size()`、`&&` 条件、logpoint `{x + 1}`、条件写错时的 message)。
+   **未验证**:Grails 靶子、真实 VSCode 窗口。jar 从 101 KB 涨到 127 KB。
+
+5. **表达式求值第二阶段 E3 / E4:在目标里执行**(新增)—— `jdi/TargetEvaluator.java`。Debug Console(与默认的 Watch)里
+   第一阶段读不出来的表达式,用**目标自己的** `GroovyShell` 执行:先读帧(调用会让旧帧作废);停用全部断点 / 异常 / 单步 /
+   方法进出 / 数据断点请求,结束后恢复(否则撞上断点调用永远不返回,E0 实测);局部变量与闭包捕获的变量**解包** `Reference`、
+   装箱后放进 `Binding`;表达式包成 `{ -> expr }`,delegate 是停住的对象(闭包帧里是闭包对象),所以裸字段名 / 方法名可用;
+   `this` 改写成绑定变量(闭包帧里是外层对象,不是闭包);类加载器用帧所在类的,应用类可按名字引用;`GroovyShell` 未加载时
+   (纯 Groovy 程序就是,Grails 里已加载)经 `Class.forName` 加载;GString 结果显示成文本;表达式抛的异常报成
+   `类型: 消息`。事件循环在求值期间不宣布任何停止(只处理类加载)。新建对象都 `disableCollection`,结果钉到下次恢复。
+   **E4**:attach 参数 `evaluateTimeoutMs`(默认 5000)。超时后若求值线程在等 Java 锁,**只恢复持锁线程**,在 Debug Console
+   说明「应用不再完全暂停」,再等一轮;找不到持锁者则报错并带上线程状态和位置,提示点 Continue。
+   **分流**:hover 只读;赋值永远拒绝(不执行);目标里没有 Groovy(纯 Java)时保留第一阶段的报错原话。
+   **验证**:`GroovyEndToEndChecks`,测试时用 Gradle 缓存里的 Groovy 4.0.33 与 5.1.3 现场编译一个 `.groovy` 目标,两版各 5 项:
+   调用 / Watch / GString / 裸方法名 / `this` / 结果可展开 / 异常 / 未知名字 / hover 不执行 / 赋值拒绝 / 求值后帧与局部变量仍对;
+   闭包帧里的捕获变量与 `this`;求值时断点不触发、之后照常触发;持锁死锁被恢复持锁线程解开;`evaluateWatchRunsCode: false`。
+   修改后连跑 10 次全过。**已知限制(实测)**:求值可能被**另一个停住的、正在加载类的线程**挡住 —— 不是 Java 锁,找不到持有者,
+   只能报错让用户 Continue(曾在靶子里 holder 线程活跃时偶发,约 1/10;靶子已改成其它检查停下时没有第二个线程)。
+   超时放弃的求值仍在目标里跑时,事件循环继续放行事件,Continue 之后、它跑完之前别的线程撞上断点不会显示(推断,未测)。
+   **未验证**:Grails 靶子、真实 VSCode 窗口(E7);扩展侧还没有把这两个 attach 参数做成设置(E6)。jar 141 KB。
+
+6. **E6:扩展侧设置** —— `grails.debug.evaluate.watchRunsCode`(默认 true)、`grails.debug.evaluate.timeoutMs`(默认 5000),
+   作为 attach 参数 `evaluateWatchRunsCode` / `evaluateTimeoutMs` 交给适配器;三条入口都带上:`launch.json` 的 attach
+   (`resolveDebugConfiguration`)、launch / Debug App 交出去的 attach(`attachConfiguration`)、Attach to Running App。
+   `launch.json` 里显式写的值优先;两个调试类型的 attach / launch 都声明了这两个属性。mock vscode 的测试工具抽到
+   `test/unit/helpers/activate.js`(可注入设置值),新测试 `test/unit/evaluate-settings.test.js` 6 项。README 新增「Expressions」一节。
+   **E7(脚本驱动,2026-10-26)**:新构建的 jar(141016 字节)经 DAP stdio 连 `dbgtarget8`(Grails 8.0.0,JDK 25.0.2),
+   断点在 service 闭包(`$__tt__compute_closure3.doCall:11`)、`$tt__compute:13`、controller `index:9`,**20 项全过**:
+   闭包里捕获变量与 `this`(= service)、`@Transactional` service 的裸方法 `compute(2)`(闭包断点没有触发)、Watch 里的 GString、
+   controller 里注入的 `exampleService.compute(4)`、`params` / `request`、按名字引用应用类、hover 不执行、赋值拒绝、未知名字的报错、
+   求值后帧仍可用、求值期间没有宣布停止、请求最终返回原结果 `{"result":6}`;在应用里执行的每次 33–67 ms。
+   驱动脚本在会话 scratchpad(临时)。**未验证**:Grails 7(那台机器上没有靶子,2026-12-23 在 7.2.5 的真实窗口里验过 `evaluate`;Groovy 4 当时只在 `GroovyEndToEndChecks` 的纯 Groovy 目标上验过)、
+   真实 VSCode 窗口、GORM 动态方法(`dbgtarget8` 没有 domain class)。
 
 ### 已修(2026-10-11)
 
@@ -350,10 +511,10 @@ Grails 的 S1–S10 矩阵是 scratchpad 里手动的 harness,不在 `build` 里
    尚未填充的 `Reference` slot(`closure4.doCall:31` bci 1)报 `'<name>' is not readable at this point (it is initialised
    later in this method)`(**合并时移植的修复**:origin/dev 原来把这个异常吞掉,于是误报成上一条)。
    **引号里的运算符字符不算运算符**(`params['user-id']`、`map['a/b']`、`headers['x?y']`、`map['a]b']`;合并时移植,`EvaluateChecks` 有测试)。
-   已知限制:整数键的 map(`m[7]`)读不了(`MapReader` 只按字符串键和 ArrayList 下标);没有 200 个元素的上限(那是面板的,不是求值的)。
+   ~~整数键的 map(`m[7]`)读不了~~(2026-11-01 起按 Groovy 的 `get` 语义查:int 字面量找 `Integer` 键);没有 200 个元素的上限(那是面板的,不是求值的)。
    **验证**:合并前的本地实现在 Grails 7.2.3 与 8.0.0 上用脚本驱动 DAP 客户端验过;用户在真实 VSCode 里见到 Watch `a = 100` 与
    Locals `a = 100` 一致(截图,2026-10-11;当时是本地实现)。合并后:`verifyProtocol` 的 EvaluateChecks(JDI fake)与
-   EndToEnd(真实 JVM)。**未验证**:合并后的实现在真实 VSCode 窗口里的 Watch / hover;VSCode 是否会在 frameId 还不存在时就发 `evaluate(context=watch)`。
+   EndToEnd(真实 JVM)。合并后的 Watch / hover 2026-11-08 在真实窗口里验过(8.0.0)。**未验证**:VSCode 是否会在 frameId 还不存在时就发 `evaluate(context=watch)`。
 4. ~~**`scripts/build-server.js` 吞 gradle 错误**~~ —— 现在失败时报原因、命令、cwd、提示和退出码。
    已在 scratch 场景里覆盖,**没有**在真实树的失败路径上跑过。
 5. ~~**扩展激活失败:调试类型 `groovy` 与别的扩展冲突**~~ —— `marlon407.code-groovy@0.3.0` 也为
@@ -409,7 +570,7 @@ Grails 的 S1–S10 矩阵是 scratchpad 里手动的 harness,不在 `build` 里
    **验证**:合并前本地实现 —— `verifyProtocol: 44 passed, 0 failed`(当时),Grails 8.0.0 与 7.2.3 测试靶子的 scratch 副本上停住时设 `a=7`、
    `b=true`、`d=2`、`s="new \"q\""`、`arr[1]=99`,continue 后 HTTP 响应显示新值;用户在真实窗口确认「改值可以了」(本地实现)。
    合并后:fake 检查 + 真实 JVM 的 e2e(`x`、`flag`、`ratio`、`ch`、`label`、`gone`、`boxed`(`Integer` ← 7,真的调了 `valueOf`)、`nums[1]`、`hold.count`,
-   目标打印出新值)。**未验证**:合并后的实现在 Grails 靶子 / 真实窗口里的行为;双击改值发的是哪个请求。
+   目标打印出新值)。合并后的 `setVariable` 2026-12-23 在真实窗口里经 DAP 请求验过(7.2.5 / 8.1.1)。**未验证**:双击改值发的是哪个请求。
    **仍未实现(T2)**:一般表达式求值、非字面量赋值、改对象 / 集合、Watch 里改值。
 8. **JDK 自动发现**(ca3e2fc)—— 起因是观察到过一次:运行中的 VSCode 的 PATH 是
    `/usr/bin:/bin:/usr/sbin:/sbin`、没有 `JAVA_HOME`,`gradlew` 撞上 macOS 的 `/usr/bin/java` 桩
@@ -447,7 +608,7 @@ Grails 的 S1–S10 矩阵是 scratchpad 里手动的 harness,不在 `build` 里
    (用户没选,没有生成 `launch.json`);此重复已修,见第 11 条。
    **双启动保护**:status bar 的 Debug 起来并 attach 后,再启动 launch 配置,弹警告「The running Grails app
    already has a debugger attached.」,没有第二个 bootRun(进程数不变)。
-   **没测**:F5、F10/F11 按键、hover、Windows / Linux。
+   **当时没测**:F5、F10/F11 按键(2026-12-23 已验)、hover(2026-11-08 已验)、Windows / Linux(仍没测)。
 10. **status bar 只在 Grails 工作区显示**(b492a5e)—— `looksLikeGrailsProject`:顶层有 `grails-app`
    目录,或 `gradle.properties` / `build.gradle` / `build.gradle.kts` 里含 "grails"(不分大小写)。
    用户在真实窗口里见到按钮能出现。**已知弱点**:只是提到 grails 的普通 Gradle 项目会误判;子目录里的
@@ -519,6 +680,13 @@ Grails 项目上验过,但同样没有从 VSCode UI 走过一遍。
 
 ### 未修
 
+- **Step Into 在内层调用返回后变成 Step Over**(2026-12-23,0.1.32,7.2.5 与 8.1.1 相同)—— `outer(inner(x))` 上 F11 进 `inner`,
+  之后再也进不了 `outer`;GSP 上 F11 到不了 taglib 或模板,因为标签属性先在一个闭包里求值。**原因**:`DebugSession.onAssistExit`
+  清掉这次单步的请求(`clearStepAssist`),只在调用方重新装行断点(`armLineStepOnCaller`),不再装「进入」用的请求。
+  **绕法**:在被调方法里下断点。
+- **在 GSP 末尾继续 F11 会停进没有源码的库代码**(同上)—— 自动续步的 500 次(`MAX_AUTOMATIC_RESTEPS`)用完之后,停在
+  `io.micrometer`、`org.sitemesh`、`org.apache.grails` 里。
+- **开 Caught Exceptions 时,一个逃出 action 的异常停三次**(同上)—— 最后一次在 controller 的第 0 行(生成的包装方法,没有行号表)。
 - **已知限制(用户决定不处理)**:JVM 停在断点上时点 Stop,只会结束 `gradlew` 客户端;应用 JVM 与
   adapter 要等到 Continue 才会走。
 - **已知限制**:`stopEverything` 会杀掉任何监听 5005 的 java 进程;端口不可配(Gradle 写死 5005)。
@@ -550,10 +718,10 @@ Grails 项目上验过,但同样没有从 VSCode UI 走过一遍。
 pnpm install
 npm run build:server   # 必须:构建 dist/groovy-dap.jar,否则调试 adapter 起不来
 # F5 启动 Extension Development Host
-pnpm test              # Node 单元测试(23 项,含 mock vscode 的兼容别名 8 项;其中 GSP 的 5 项要 VSCODE_BUILTIN_EXTENSIONS=<VS Code>/Contents/Resources/app/extensions)
+pnpm test              # Node 单元测试(37 项,2026-10-26 加了表达式求值设置 6 项、项目识别 8 项;含 mock vscode 的兼容别名 8 项;其中 GSP 的 5 项要 VSCODE_BUILTIN_EXTENSIONS=<VS Code>/Contents/Resources/app/extensions)
 pnpm test:editor       # 独立 Grails 靶子 + 隔离 VS Code + Playwright(playwright-core 只在这里用,devDependency,不随 vsix 发布)
-pnpm lint              # 0 error / 10 warning(都是 extension.js 里没用的 `err`)
-(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(44 项);`./gradlew build` 也会跑
+pnpm lint              # 0 error / 12 warning(都是 extension.js 里没用的 `err`)
+(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(76 项,其中 10 项要 Groovy jar:取 Gradle 缓存或 `GROOVY_JARS`,找不到就报 skip;2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e,2026-10-26 加了 configurationDone 竞态的回归检查与表达式求值 E1 的检查);`./gradlew build` 也会跑
 ```
 
 装到真实 VSCode 里试(不是 F5 那个 Extension Development Host,两者是两份代码):
@@ -585,11 +753,14 @@ output channel 的旧文本也不会回头重写,要重新 Run 一次才看得�
 origin/dev 的旧说法「次版本号必须是奇数才算 pre-release」不准确,本次合并没有去核实官方文档)。PAT 的 scope 要
 Marketplace → Manage,organization 必须选 All accessible organizations,否则 401。
 
-`server/` 自带 gradle wrapper(8.14.3),用 JDK 17 构建。编译和运行都需要
+`server/` 自带 gradle wrapper(**9.8.0**,2026-10-25 从 8.14.3 升上来),字节码目标是 17(`options.release = 17`),
+宿主 JDK 17 起都行;**Gradle 8.14.3 跑不了 JDK 25**(`Unsupported class file major version 69`),9.x 可以(JDK 25.0.2 上 `./gradlew build` 实测通过)。
+升级时 `build` 因 java 插件自带的 `test` 任务发现不到 JUnit 测试而失败,`build.gradle` 里已设 `failOnNoDiscoveredTests = false`。编译和运行都需要
 `--add-modules jdk.jdi` —— 该模块不在默认根模块集合里。
 
 本机依赖已修复。此前 pnpm virtual store 还指向移动前目录，`pnpm install --force` 后恢复。
-编辑器测试默认靶子 `../grails-dap-testbed/dapspike`，一次只跑一个 suite。
+编辑器测试默认靶子 `../grails-dap-testbed/dapspike`，一次只跑一个 suite。这台 Mac 上没有它，要用 `GRAILS_TESTBED` 指到加了 fixture 的副本；
+macOS 上还要 `"window.menuStyle": "custom"`(脚本里还没有，见「0.1.32 在 7.2.5 / 8.1.1 上的复验」)。
 具体环境覆盖参数、测试范围、输出位置见 `docs/testing.md`。
 
 publisher 是 `gaolei8888`,marketplace id 是 `gaolei8888.grails-gradle-extension`。

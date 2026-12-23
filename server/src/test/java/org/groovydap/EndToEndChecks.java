@@ -61,6 +61,66 @@ final class EndToEndChecks {
     };
     private static final int BREAKPOINT_LINE = 15;
 
+    /**
+     * A second target for what Target cannot show: a call to step out of, a caught
+     * exception, and a class that is not loaded when the breakpoints are set.
+     */
+    private static final String[] FLOW = {
+        "public class Flow {",                                                  // 1
+        "    public static void main(String[] args) throws Exception {",        // 2
+        "        System.out.println(\"flow ready\"); System.in.read();",       // 3
+        "        int r = inner(5);",                                            // 4
+        "        try { thrower(); } catch (IllegalStateException e) { r += 1; }", // 5
+        "        Late.touch();",                                                // 6
+        "        System.out.println(\"flow done \" + r);",                     // 7
+        "    }",                                                                // 8
+        "    static int inner(int n) {",                                        // 9
+        "        int a = n * 2;",                                               // 10
+        "        return a + 1;",                                                // 11
+        "    }",                                                                // 12
+        "    static void thrower() {",                                          // 13
+        "        throw new IllegalStateException(\"boom\");",                   // 14
+        "    }",                                                                // 15
+        "}",
+    };
+    private static final String[] LATE = {
+        "public class Late {",                                                  // 1
+        "    static void touch() {",                                            // 2
+        "        int z = 1;",                                                   // 3
+        "        z++;",                                                         // 4
+        "    }",
+        "}",
+    };
+
+    /**
+     * The values a pricing bug is made of: BigDecimal amounts, an enum, and a map
+     * whose keys are a mix of strings, enums, numbers and an object -- the shape of
+     * a String-keyed table looked up with an enum (an agent's first real session
+     * could not see either the amounts or the key types).
+     */
+    private static final String[] PRICES = {
+        "import java.math.*; import java.util.*;",                              // 1
+        "public class Prices {",                                                // 2
+        "    enum Tier { STANDARD, GOLD }",                                     // 3
+        "    static class Account { String name = \"ann\"; }",                  // 4
+        "    public static void main(String[] args) throws Exception {",        // 5
+        "        System.out.println(\"prices ready\"); System.in.read();",      // 6
+        "        Map<Object, Object> discounts = new HashMap<>();",             // 7
+        "        discounts.put(\"GOLD\", new BigDecimal(\"0.20\"));",           // 8
+        "        discounts.put(Tier.STANDARD, new BigDecimal(\"0.05\"));",      // 9
+        "        discounts.put(7, \"seven\");",                                 // 10
+        "        Account acct = new Account(); discounts.put(acct, \"acct\");", // 11
+        "        Tier tier = Tier.GOLD; Tier std = Tier.STANDARD;",             // 12
+        "        BigDecimal amount = new BigDecimal(\"100\");",                 // 13
+        "        BigDecimal huge = new BigDecimal(\"123456789012345678901234567890.5\");", // 14
+        "        BigInteger big = new BigInteger(\"-98765432109876543210\");",  // 15
+        "        BigDecimal rate = (BigDecimal) discounts.getOrDefault(tier, BigDecimal.ZERO);", // 16
+        "        System.out.println(\"price \" + amount.subtract(amount.multiply(rate)));", // 17 BREAKPOINT
+        "    }",
+        "}",
+    };
+    private static final int PRICES_LINE = 17;
+
     private static final Pattern LISTENING =
             Pattern.compile("Listening for transport dt_socket at address: (?:[^:\\s]+:)?(\\d+)");
 
@@ -68,16 +128,24 @@ final class EndToEndChecks {
     }
 
     /** A spawned target JVM waiting for a debugger, and what it printed. */
-    private static final class Target implements AutoCloseable {
+    static final class Target implements AutoCloseable {
         final Process process;
         final int port;
         final List<String> output = Collections.synchronizedList(new ArrayList<>());
 
         Target(Path dir) throws Exception {
+            this(dir, "Target");
+        }
+
+        Target(Path dir, String mainClass) throws Exception {
+            this(dir.toString(), mainClass);
+        }
+
+        Target(String classpath, String mainClass) throws Exception {
             String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
             process = new ProcessBuilder(java,
                     "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0",
-                    "-cp", dir.toString(), "Target")
+                    "-cp", classpath, mainClass)
                     .redirectErrorStream(true).start();
             Thread reader = new Thread(() -> {
                 try (BufferedReader r = new BufferedReader(new InputStreamReader(
@@ -144,8 +212,15 @@ final class EndToEndChecks {
         Path dir = Files.createTempDirectory("groovydap-e2e");
         Path src = dir.resolve("Target.java");
         Files.write(src, String.join("\n", TARGET).getBytes(StandardCharsets.UTF_8));
+        Path flow = dir.resolve("Flow.java");
+        Files.write(flow, String.join("\n", FLOW).getBytes(StandardCharsets.UTF_8));
+        Path late = dir.resolve("Late.java");
+        Files.write(late, String.join("\n", LATE).getBytes(StandardCharsets.UTF_8));
+        Path prices = dir.resolve("Prices.java");
+        Files.write(prices, String.join("\n", PRICES).getBytes(StandardCharsets.UTF_8));
         String javac = Path.of(System.getProperty("java.home"), "bin", "javac").toString();
-        Process p = new ProcessBuilder(javac, "-g", "-d", dir.toString(), src.toString())
+        Process p = new ProcessBuilder(javac, "-g", "-d", dir.toString(),
+                src.toString(), flow.toString(), late.toString(), prices.toString())
                 .redirectErrorStream(true).start();
         String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         if (!p.waitFor(60, TimeUnit.SECONDS) || p.exitValue() != 0) {
@@ -154,7 +229,7 @@ final class EndToEndChecks {
         return dir;
     }
 
-    private static Map<String, Object> map(Object... kv) {
+    static Map<String, Object> map(Object... kv) {
         Map<String, Object> m = new LinkedHashMap<>();
         for (int i = 0; i < kv.length; i += 2) {
             m.put((String) kv[i], kv[i + 1]);
@@ -163,17 +238,17 @@ final class EndToEndChecks {
     }
 
     @SuppressWarnings("unchecked")
-    private static Map<String, Object> body(Map<String, Object> response) {
+    static Map<String, Object> body(Map<String, Object> response) {
         that(Boolean.TRUE.equals(response.get("success")), "request failed: " + response);
         return (Map<String, Object>) response.get("body");
     }
 
     @SuppressWarnings("unchecked")
-    private static List<Map<String, Object>> list(Map<String, Object> body, String key) {
+    static List<Map<String, Object>> list(Map<String, Object> body, String key) {
         return (List<Map<String, Object>>) body.get(key);
     }
 
-    private static Map<String, Object> named(List<Map<String, Object>> vars, String name) {
+    static Map<String, Object> named(List<Map<String, Object>> vars, String name) {
         for (Map<String, Object> v : vars) {
             if (name.equals(v.get("name"))) {
                 return v;
@@ -182,12 +257,12 @@ final class EndToEndChecks {
         throw new AssertionError("no variable " + name + " in " + vars);
     }
 
-    private static int intOf(Object o) {
+    static int intOf(Object o) {
         return ((Number) o).intValue();
     }
 
     /** One session on its own thread, plus the client end of the loopback. */
-    private static final class Session {
+    static final class Session {
         final LoopbackChannel channel = new LoopbackChannel();
         final DebugSession session = new DebugSession(channel);
         volatile Throwable runFailure;
@@ -222,14 +297,16 @@ final class EndToEndChecks {
             body(channel.request("attach", map("hostName", "127.0.0.1", "port", target.port,
                     "sourcePaths", List.of(dir.toString()), "timeout", 15000)));
             channel.awaitEvent("initialized", 15_000);
-            target.awaitOutput("target ready");
             Map<String, Object> bps = body(channel.request("setBreakpoints", map(
                     "source", map("path", dir.resolve("Target.java").toString()),
                     "breakpoints", wanted)));
+            // Not verified yet: the target is held at its start, before Target is
+            // loaded, so the breakpoint binds when the class is prepared.
             Map<String, Object> bp = list(bps, "breakpoints").get(0);
-            eq(Boolean.TRUE, bp.get("verified"), "breakpoint verified: " + bp);
             eq(line, intOf(bp.get("line")), "line");
             body(channel.request("configurationDone", null));
+            // Held at its start until configurationDone; only now does main() run.
+            target.awaitOutput("target ready");
             target.release();
             if (!expectStop) {
                 return -1;
@@ -241,8 +318,44 @@ final class EndToEndChecks {
             return intOf(sb.get("threadId"));
         }
 
+        /** initialize + attach, up to the point where breakpoints may be set. */
+        void attachOnly(Target target, Path dir) throws Exception {
+            attachOnly(target, dir, map());
+        }
+
+        /** The same, with extra attach arguments (evaluateTimeoutMs, evaluateWatchRunsCode, ...). */
+        void attachOnly(Target target, Path dir, Map<String, Object> extra) throws Exception {
+            body(channel.request("initialize", map("adapterID", "groovy")));
+            Map<String, Object> attach = map("hostName", "127.0.0.1", "port", target.port,
+                    "sourcePaths", List.of(dir.toString()), "timeout", 15000);
+            attach.putAll(extra);
+            body(channel.request("attach", attach));
+            channel.awaitEvent("initialized", 15_000);
+        }
+
+        /** setBreakpoints for one file; returns the per-breakpoint results. */
+        List<Map<String, Object>> breakpointsIn(Path dir, String file, int... lines) throws Exception {
+            List<Map<String, Object>> wanted = new ArrayList<>();
+            for (int line : lines) {
+                wanted.add(map("line", line));
+            }
+            return list(body(channel.request("setBreakpoints", map(
+                    "source", map("path", dir.resolve(file).toString()),
+                    "breakpoints", wanted))), "breakpoints");
+        }
+
+        /** The next stop: its reason, and the thread it stopped. */
+        Map<String, Object> awaitStop(String reason) throws Exception {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> sb = (Map<String, Object>) channel.awaitEvent("stopped", 20_000).get("body");
+            eq(reason, sb.get("reason"), "stop reason");
+            return sb;
+        }
+
         Map<String, Object> topFrame(int threadId) throws Exception {
             Map<String, Object> st = body(channel.request("stackTrace", map("threadId", threadId)));
+            that(!list(st, "stackFrames").isEmpty(), "stackTrace of thread " + threadId
+                    + " is empty (a stop was announced, but the thread has no frames): " + st);
             return list(st, "stackFrames").get(0);
         }
 
@@ -305,9 +418,8 @@ final class EndToEndChecks {
         eq("20", body(s.evaluate(frame, "arr[1]", "watch")).get("result"), "array element");
         eq("\"v\"", body(s.evaluate(frame, "names['k']", "watch")).get("result"), "map key");
         eq("\"v\"", body(s.evaluate(frame, "names.k", "hover")).get("result"), "map .key");
-        // Known limit of reading by walking: only string keys and list indexes are read, so an
-        // int-keyed map is refused (cleanly) rather than guessed at.
-        eq(Boolean.FALSE, s.evaluate(frame, "m[7]", "watch").get("success"), "int-keyed map is refused");
+        // An int literal looks up an Integer key, as Groovy's m[7] does.
+        eq("7", body(s.evaluate(frame, "m[7]", "watch")).get("result"), "int-keyed map");
         eq("\"b\"", body(s.evaluate(frame, "list[1]", "watch")).get("result"), "list element");
         eq("\"box\"", body(s.evaluate(frame, "item.name", "watch")).get("result"), "field");
         eq("\"inner\"", body(s.evaluate(frame, "item.next.name", "watch")).get("result"),
@@ -319,12 +431,23 @@ final class EndToEndChecks {
         List<Map<String, Object>> kids = s.children(item);
         eq("name", kids.get(0).get("name"), "the result expands like the pane's variable");
 
+        // Expressions answered by reading: arithmetic, the size-like calls, logic.
+        eq("42", body(s.evaluate(frame, "x + 2", "watch")).get("result"), "x + 2");
+        eq("8", body(s.evaluate(frame, "s.length()", "repl")).get("result"), "s.length()");
+        eq("2", body(s.evaluate(frame, "list.size()", "watch")).get("result"), "list.size()");
+        eq("3", body(s.evaluate(frame, "arr.length", "watch")).get("result"), "arr.length");
+        eq("true", body(s.evaluate(frame, "x > 3 && item.next != null", "watch")).get("result"), "&&");
+        eq("null", body(s.evaluate(frame, "item.next.next?.name", "hover")).get("result"), "?.");
+        eq("\"inner\"", body(s.evaluate(frame, "item.next.next?.name ?: item.next.name", "watch"))
+                .get("result"), "Elvis");
+
         String[][] refused = {
-            {"y + 1", "operators are not supported"},
-            {"x + 1", "operators are not supported"},
-            {"x = 3", "operators are not supported"},
+            {"y + 1", "no local, field or request attribute named y"},
+            {"x = 3", "assignment is not supported"},
             {"arr.length()", "method calls are not supported"},
             {"item.toString()", "method calls are not supported"},
+            {"list.find { it }", "closures are not supported"},
+            {"item == item.next", "cannot compare"},
         };
         for (String[] bad : refused) {
             Map<String, Object> r = s.evaluate(frame, bad[0], "watch");
@@ -564,21 +687,25 @@ final class EndToEndChecks {
 
             test("e2e: conditions, logpoints and hit counts decide whether a line stops (origin/dev features)", () -> {
                 // A true condition stops; line 15 runs once with x == 40.
-                try (Target target = new Target(dir)) {
-                    Session s = new Session();
-                    try {
-                        int threadId = s.attachAndHit(target, dir,
-                                List.of(map("line", BREAKPOINT_LINE, "condition", "x == 40")),
-                                BREAKPOINT_LINE, true);
-                        eq(BREAKPOINT_LINE, intOf(s.topFrame(threadId).get("line")), "true condition stops");
-                        body(s.channel.request("disconnect", null));
-                        s.joinCleanly();
-                    } finally {
-                        s.channel.closeClient();
+                for (String condition : new String[] {"x == 40", "x + 2 == 42 && !flag && list.size() == 2"}) {
+                    try (Target target = new Target(dir)) {
+                        Session s = new Session();
+                        try {
+                            int threadId = s.attachAndHit(target, dir,
+                                    List.of(map("line", BREAKPOINT_LINE, "condition", condition)),
+                                    BREAKPOINT_LINE, true);
+                            eq(BREAKPOINT_LINE, intOf(s.topFrame(threadId).get("line")),
+                                    "true condition stops: " + condition);
+                            body(s.channel.request("disconnect", null));
+                            s.joinCleanly();
+                        } finally {
+                            s.channel.closeClient();
+                        }
                     }
                 }
                 // A false condition, and a hit count of 2 on a line that runs once: no stop, the target runs to the end.
-                for (String[] never : new String[][] {{"condition", "x == 41"}, {"hitCondition", "2"}}) {
+                for (String[] never : new String[][] {{"condition", "x == 41"},
+                        {"condition", "x > 3 && list.isEmpty()"}, {"hitCondition", "2"}}) {
                     try (Target target = new Target(dir)) {
                         Session s = new Session();
                         try {
@@ -596,12 +723,30 @@ final class EndToEndChecks {
                         }
                     }
                 }
+                // A condition that cannot be used is reported when it is set, with the reason.
+                try (Target target = new Target(dir)) {
+                    Session s = new Session();
+                    try {
+                        s.attachOnly(target, dir);
+                        Map<String, Object> bp = list(body(s.channel.request("setBreakpoints", map(
+                                "source", map("path", dir.resolve("Target.java").toString()),
+                                "breakpoints", List.of(map("line", BREAKPOINT_LINE, "condition", "x = 3"))))),
+                                "breakpoints").get(0);
+                        that(String.valueOf(bp.get("message")).contains(
+                                "condition \"x = 3\" cannot be used: assignment is not supported"),
+                                "message: " + bp.get("message"));
+                        body(s.channel.request("disconnect", null));
+                        s.joinCleanly();
+                    } finally {
+                        s.channel.closeClient();
+                    }
+                }
                 // A logpoint prints and does not stop: the first stop is the plain breakpoint on the next line.
                 try (Target target = new Target(dir)) {
                     Session s = new Session();
                     try {
                         int threadId = s.attachAndHit(target, dir, List.of(
-                                map("line", BREAKPOINT_LINE, "logMessage", "x={x}"),
+                                map("line", BREAKPOINT_LINE, "logMessage", "x={x} next={x + 1} s={s.length()}"),
                                 map("line", BREAKPOINT_LINE + 1)), BREAKPOINT_LINE, true);
                         eq(BREAKPOINT_LINE + 1, intOf(s.topFrame(threadId).get("line")),
                                 "the logpoint line did not stop");
@@ -611,7 +756,212 @@ final class EndToEndChecks {
                             Map<String, Object> b = (Map<String, Object>) e.get("body");
                             printed.add(String.valueOf(b.get("output")));
                         }
-                        that(printed.contains("x=40\n"), "logpoint output: " + printed);
+                        that(printed.contains("x=40 next=41 s=8\n"), "logpoint output: " + printed);
+                        body(s.channel.request("disconnect", null));
+                        s.joinCleanly();
+                    } finally {
+                        s.channel.closeClient();
+                    }
+                }
+            });
+
+            test("e2e: stepOut leaves the called method and stops in its caller", () -> {
+                try (Target target = new Target(dir, "Flow")) {
+                    Session s = new Session();
+                    try {
+                        s.attachOnly(target, dir);
+                        s.breakpointsIn(dir, "Flow.java", 10);
+                        body(s.channel.request("configurationDone", null));
+                        target.release();
+                        int threadId = intOf(s.awaitStop("breakpoint").get("threadId"));
+                        Map<String, Object> inner;
+                        try { inner = s.topFrame(threadId); } catch (AssertionError e) { throw new AssertionError("AT BREAKPOINT: " + e.getMessage()); }
+                        eq("Flow.inner", inner.get("name"), "stopped in inner");
+                        eq(10, intOf(inner.get("line")), "inner line");
+
+                        int mark = s.channel.mark();
+                        body(s.channel.request("stepOut", map("threadId", threadId)));
+                        s.awaitStop("step");
+                        eq(java.util.Arrays.asList("response:stepOut", "event:continued", "event:stopped"),
+                                s.channel.since(mark), "message order around stepOut");
+                        assertAllThreadsContinued(s, threadId);
+                        Map<String, Object> caller;
+                        try { caller = s.topFrame(threadId); } catch (AssertionError e) { throw new AssertionError("AFTER STEPOUT, msgs=" + s.channel.since(mark) + ": " + e.getMessage()); }
+                        eq("Flow.main", caller.get("name"), "stepOut lands in the caller");
+                        that(intOf(caller.get("line")) >= 4 && intOf(caller.get("line")) <= 5,
+                                "caller line after stepOut: " + caller.get("line"));
+
+                        body(s.channel.request("continue", map("threadId", threadId)));
+                        s.channel.awaitEvent("terminated", 20_000);
+                        body(s.channel.request("disconnect", null));
+                        s.joinCleanly();
+                        that(target.output.contains("flow done 12"), "target output: " + target.output);
+                    } finally {
+                        s.channel.closeClient();
+                    }
+                }
+            });
+
+            test("e2e: a caught-exception breakpoint stops at the throw site and exceptionInfo says what", () -> {
+                try (Target target = new Target(dir, "Flow")) {
+                    Session s = new Session();
+                    try {
+                        s.attachOnly(target, dir);
+                        body(s.channel.request("setExceptionBreakpoints", map("filters", List.of("caught"))));
+                        body(s.channel.request("configurationDone", null));
+                        target.release();
+                        Map<String, Object> stop = s.awaitStop("exception");
+                        int threadId = intOf(stop.get("threadId"));
+                        eq("java.lang.IllegalStateException", stop.get("description"), "exception type");
+                        Map<String, Object> top = s.topFrame(threadId);
+                        eq("Flow.thrower", top.get("name"), "stopped at the throw site");
+                        eq(14, intOf(top.get("line")), "throw line");
+
+                        Map<String, Object> info = body(s.channel.request("exceptionInfo",
+                                map("threadId", threadId)));
+                        eq("java.lang.IllegalStateException", info.get("exceptionId"), "exceptionId");
+                        eq("boom", info.get("description"), "message, read as a field");
+                        eq("always", info.get("breakMode"), "caught by the target, so not unhandled");
+
+                        body(s.channel.request("continue", map("threadId", threadId)));
+                        s.channel.awaitEvent("terminated", 20_000);
+                        body(s.channel.request("disconnect", null));
+                        s.joinCleanly();
+                        that(target.output.contains("flow done 12"), "target output: " + target.output);
+                    } finally {
+                        s.channel.closeClient();
+                    }
+                }
+                // Only "uncaught" is on, and the target catches it: no stop.
+                try (Target target = new Target(dir, "Flow")) {
+                    Session s = new Session();
+                    try {
+                        s.attachOnly(target, dir);
+                        body(s.channel.request("setExceptionBreakpoints", map("filters", List.of("uncaught"))));
+                        body(s.channel.request("configurationDone", null));
+                        target.release();
+                        s.channel.awaitEvent("terminated", 20_000);
+                        eq(null, s.channel.lastEvent("stopped"), "a caught exception must not stop");
+                        body(s.channel.request("disconnect", null));
+                        s.joinCleanly();
+                    } finally {
+                        s.channel.closeClient();
+                    }
+                }
+            });
+
+            test("e2e: a breakpoint in a class loaded after it was set binds on class prepare", () -> {
+                try (Target target = new Target(dir, "Flow")) {
+                    Session s = new Session();
+                    try {
+                        s.attachOnly(target, dir);
+                        // Late is not loaded yet: nothing can have bound this one.
+                        s.breakpointsIn(dir, "Late.java", 4);
+                        body(s.channel.request("configurationDone", null));
+                        target.release();
+                        int threadId = intOf(s.awaitStop("breakpoint").get("threadId"));
+                        Map<String, Object> top = s.topFrame(threadId);
+                        eq("Late.touch", top.get("name"), "stopped in the late class");
+                        eq(4, intOf(top.get("line")), "late line");
+                        eq("1", named(s.locals(top), "z").get("value"), "z, read in the late frame");
+
+                        body(s.channel.request("continue", map("threadId", threadId)));
+                        s.channel.awaitEvent("terminated", 20_000);
+                        body(s.channel.request("disconnect", null));
+                        s.joinCleanly();
+                        that(target.output.contains("flow done 12"), "target output: " + target.output);
+                    } finally {
+                        s.channel.closeClient();
+                    }
+                }
+            });
+
+            test("e2e: a suspend=y target is held until configurationDone, even for a slow client", () -> {
+                // A client that takes its time between attach and setBreakpoints -- an
+                // agent deciding where to stop, unlike VS Code's few milliseconds. Line 3
+                // is main's first statement, before anything is printed; released at
+                // attach, the target would be past it, parked in System.in.read().
+                try (Target target = new Target(dir)) {
+                    Session s = new Session();
+                    try {
+                        s.attachOnly(target, dir);
+                        // Long enough for a released JVM to have started and printed.
+                        Thread.sleep(1500);
+                        that(!target.output.contains("target ready"),
+                                "the target ran before configurationDone: " + target.output);
+                        s.breakpointsIn(dir, "Target.java", 3);
+                        body(s.channel.request("configurationDone", null));
+                        int threadId = intOf(s.awaitStop("breakpoint").get("threadId"));
+                        Map<String, Object> top = s.topFrame(threadId);
+                        eq("Target.main", top.get("name"), "stopped in main");
+                        eq(3, intOf(top.get("line")), "on its first line");
+                        that(!target.output.contains("target ready"), "nothing printed yet: " + target.output);
+
+                        body(s.channel.request("continue", map("threadId", threadId)));
+                        target.awaitOutput("target ready");
+                        target.release();
+                        s.channel.awaitEvent("terminated", 20_000);
+                        body(s.channel.request("disconnect", null));
+                        s.joinCleanly();
+                        that(target.output.contains("target done 43"), "target output: " + target.output);
+                    } finally {
+                        s.channel.closeClient();
+                    }
+                }
+            });
+
+            test("e2e: BigDecimal, BigInteger and enum values, map key types, lookups by enum and number", () -> {
+                try (Target target = new Target(dir, "Prices")) {
+                    Session s = new Session();
+                    try {
+                        s.attachOnly(target, dir);
+                        s.breakpointsIn(dir, "Prices.java", PRICES_LINE);
+                        body(s.channel.request("configurationDone", null));
+                        target.release();
+                        int threadId = intOf(s.awaitStop("breakpoint").get("threadId"));
+                        Map<String, Object> frame = s.topFrame(threadId);
+                        List<Map<String, Object>> locals = s.locals(frame);
+
+                        // 1. Values, not object ids. Read from fields; a BigDecimal is a leaf like a box.
+                        eq("100", named(locals, "amount").get("value"), "small BigDecimal");
+                        eq(0, intOf(named(locals, "amount").get("variablesReference")), "BigDecimal is a leaf");
+                        eq("123456789012345678901234567890.5", named(locals, "huge").get("value"),
+                                "BigDecimal beyond a long");
+                        eq("-98765432109876543210", named(locals, "big").get("value"), "BigInteger");
+                        eq("0", named(locals, "rate").get("value"), "rate");
+                        eq("GOLD", named(locals, "tier").get("value"), "enum shows its name");
+                        eq("Prices$Tier", named(locals, "tier").get("type"), "enum type");
+                        eq("0.20", body(s.evaluate(frame, "discounts.GOLD", "watch")).get("result"),
+                                "evaluate shows the decimal too");
+                        eq("123456789012345678901234567891.5",
+                                body(s.evaluate(frame, "huge + 1", "watch")).get("result"),
+                                "arithmetic on a BigDecimal beyond a long");
+
+                        // 2. Map entries say what type their key is.
+                        List<Map<String, Object>> entries = s.children(named(locals, "discounts"));
+                        Map<String, Object> gold = named(entries, "GOLD");
+                        eq("java.lang.String", gold.get("keyType"), "string key type");
+                        eq("0.20", gold.get("value"), "string-keyed entry");
+                        Map<String, Object> standard = named(entries, "STANDARD (Prices.Tier)");
+                        eq("Prices$Tier", standard.get("keyType"), "enum key type");
+                        eq("java.lang.Integer", named(entries, "7 (Integer)").get("keyType"), "int key type");
+
+                        // 3. Lookups by a key that is not a string literal.
+                        eq("null", body(s.evaluate(frame, "discounts[tier]", "watch")).get("result"),
+                                "enum key that is not there: null, as Groovy answers");
+                        eq("0.05", body(s.evaluate(frame, "discounts[std]", "watch")).get("result"),
+                                "enum key that is there");
+                        eq("\"seven\"", body(s.evaluate(frame, "discounts[7]", "watch")).get("result"),
+                                "Integer key from an int literal");
+                        eq("0.20", body(s.evaluate(frame, "discounts['GOLD']", "watch")).get("result"),
+                                "string key");
+                        eq("true", body(s.evaluate(frame, "discounts[tier] == null", "watch")).get("result"),
+                                "usable in a condition");
+                        Map<String, Object> byObject = s.evaluate(frame, "discounts[acct]", "hover");
+                        eq(Boolean.FALSE, byObject.get("success"), "object key is refused");
+                        that(String.valueOf(byObject.get("message")).contains("equals()"),
+                                "says why: " + byObject.get("message"));
+
                         body(s.channel.request("disconnect", null));
                         s.joinCleanly();
                     } finally {

@@ -6,6 +6,10 @@
 > 标注约定:外部 API / 行为的每条论断都标 **已验证(附 URL)** 或 **未验证 / 假设**,不互相升级。
 > 「已验证的代码事实」指读 `server/` 源码得来,行号是设计时的,会漂移。
 
+
+> **2026-10-31:T3.1 / T3.2 已实现**(`server/src/main/java/org/groovydap/mcp/`,`--mcp`),见文末 §11。
+> 与本文的差异以 §11 为准;本文正文保留设计时的原样。
+
 ---
 
 ## 0. 目标
@@ -264,3 +268,37 @@ Cursor 等 fork 的行为;VS Code agent 模式是否真的列出扩展注册的 
 - <https://code.claude.com/docs/en/mcp>
 - <https://forum.cursor.com/t/support-vs-codes-register-mcp-server-definition-provider-api/133031>(只读了标题)
 - 同目录 `2026-08-29-vscode-groovy-debug-adapter.md`(DAP server 的根因与实现现状)
+
+---
+
+## 11. 实现记录(2026-10-31,T3.1 / T3.2)
+
+用户 2026-10-31 定下 §8「未定」第一条:**先做独立 MCP 客户端**(Claude Code 等),VS Code 的扩展注册以后再说。
+
+- **结构**:`mcp/McpServer`(JSON-RPC 2.0,一行一条;`initialize` 回显客户端的 `protocolVersion`,支持 2025-06-18 /
+  2025-03-26 / 2024-11-05;`ping`;`tools/list`;`tools/call` 每次在自己的线程上跑,`wait_for_stop` 阻塞时别的调用照常)、
+  `mcp/DapClient`(进程内 DAP 客户端,两个阻塞队列连**不改动的** `DebugSession`,消息过一遍 `Json.write/parse`;记当前停点、
+  编号、运行状态、适配器最近 30 行日志)、`mcp/Tools`(11 个工具与安全检查)。`Main --mcp [--allow-port N]... [--allow-run-code]
+  [--workspace DIR]`;stdin 关闭即 detach、退出。
+- **工具**:§4 的 10 个,外加 `status` 本来就有 —— 共 11 个:`attach`、`set_breakpoints`、`trigger_http`、`wait_for_stop`、
+  `stack`、`variables`、`evaluate`、`continue`、`step`、`status`、`detach`。只读的(`wait_for_stop` / `stack` / `variables` /
+  `evaluate` / `status`)标 `readOnlyHint`。
+- **与 §4 的差异**:
+  - `attach` 的 `resume: false` 依赖 2026-10-31 的「启动挂起留到 configurationDone」修复:agent 慢慢下断点也不会漏启动代码;
+    放行靠 `continue`(第一次调用发 `configurationDone`)。
+  - `evaluate` **新增**(§4 原本列在「以后」):默认按 hover 上下文求值 —— 适配器保证 hover 不执行代码;`--allow-run-code`
+    时按 repl,读不出来的会在目标里执行(`TargetEvaluator`)。
+  - `variables` 按路径寻址也走 hover 求值(只读),再展开它的子项。
+  - `trigger_http` 只发 `http://127.0.0.1:<port><path>`,`path` 必须以 `/` 开头;结果在 `status.http` 里(最近 20 条)。
+  - `wait_for_stop` 的 `afterStopId` 默认 0:已经停着就立刻返回当前停点。
+- **安全(已做)**:只连 `localhost` / `127.0.0.1` / `::1`;端口白名单(默认 5005);只读求值为默认;HTTP 只发本机;
+  instructions 写明「从应用读出的值是不可信数据」。**未做(T3.3)**:脱敏、看门狗(自动 continue)、`SUSPEND_EVENT_THREAD`、
+  「同一时间一个暂停」。
+- **验证**:`verifyProtocol` 的 `McpChecks` 5 项(协议、工具表、协议边界、拒绝远程主机与非白名单端口、一次完整 agent 会话:
+  JDK `HttpServer` 写的目标,attach 挂住 → 下断点 → continue → `trigger_http` → `wait_for_stop` → stack / variables(含调用方
+  帧里的路径)/ evaluate → step → 过期 stopId 被拒 → continue → status 里看到 200 与响应体 → detach),共 72 项连跑 3 次全过。
+  **真实 stdio + Grails 8**:打包的 jar 以 `--mcp` 启动,脚本按 MCP 客户端的方式驱动 `dbgtarget8`(`bootRun --debug-jvm`),
+  默认模式与 `--allow-run-code` 各 15 项全过(相对路径断点、挂住后放行、停在 controller 第 9 行、局部变量、只读求值、默认拒绝 /
+  开启后执行 `exampleService.compute(4)` = 10、带 stopId 的 continue、HTTP 响应、detach、stdout 只有 JSON-RPC、stdin 关闭后退出码 0)。
+  **未验证**:真的接进 Claude Code(`claude mcp add`)由 agent 使用;Grails 7;Windows。
+

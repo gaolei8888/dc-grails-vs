@@ -91,7 +91,7 @@ public final class BreakpointBinder {
         String message;
         String logMessage;
         HitCondition hitCondition;
-        Condition condition;
+        Expression condition;
         /** Set when something was typed into a box and could not be read. */
         final List<String> problems = new ArrayList<>();
         /** Hits that got as far as being a stop; the Groovy duplicate is not one. */
@@ -194,12 +194,13 @@ public final class BreakpointBinder {
                 }
             }
             if (spec.condition != null && !spec.condition.trim().isEmpty()) {
-                bp.condition = Condition.parse(spec.condition);
-                if (bp.condition == null) {
-                    bp.problems.add("condition \"" + spec.condition.trim()
-                            + "\" is not a comparison this can read; expected two paths "
-                            + "or literals around ==, !=, >, >=, < or <=. It has no "
-                            + "expression compiler, so the breakpoint will stop every time");
+                try {
+                    bp.condition = Expression.parse(spec.condition);
+                } catch (PathEvaluator.Unsupported e) {
+                    // Said when the breakpoint is set, not discovered on the first hit.
+                    // With no condition it stops every time, which the message says.
+                    bp.problems.add("condition \"" + spec.condition.trim() + "\" cannot be used: "
+                            + e.getMessage() + ". The breakpoint will stop every time");
                 }
             }
             state.breakpoints.add(bp);
@@ -288,7 +289,7 @@ public final class BreakpointBinder {
      * has to have been dropped before this is reached.
      */
     public synchronized Hit onHit(BreakpointRequest request,
-                                  java.util.function.Predicate<Condition> holds) {
+                                  java.util.function.Predicate<Expression> holds) {
         Bp bp = owners.get(request);
         if (bp == null) {
             // Not ours. Stopping is the safe answer; nothing else knows the line.

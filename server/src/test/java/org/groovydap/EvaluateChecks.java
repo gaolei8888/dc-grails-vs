@@ -10,6 +10,7 @@ import static org.groovydap.UnitChecks.local;
 import static org.groovydap.UnitChecks.type;
 
 import com.sun.jdi.ArrayReference;
+import com.sun.jdi.BooleanValue;
 import com.sun.jdi.Field;
 import com.sun.jdi.InconsistentDebugInfoException;
 import com.sun.jdi.LocalVariable;
@@ -20,6 +21,7 @@ import com.sun.jdi.StackFrame;
 import com.sun.jdi.StringReference;
 import com.sun.jdi.Value;
 
+import org.groovydap.jdi.Expression;
 import org.groovydap.jdi.PathEvaluator;
 import org.groovydap.jdi.Variables;
 
@@ -44,6 +46,7 @@ final class EvaluateChecks {
         System.out.println("evaluate checks");
         evaluation();
         rejection();
+        expressions();
     }
 
     // ------------------------------------------------------------------ fakes
@@ -150,9 +153,9 @@ final class EvaluateChecks {
         return m;
     }
 
-    private static Value value(StackFrame f, ObjectReference web, String expression)
+    private static Object value(StackFrame f, ObjectReference web, String expression)
             throws PathEvaluator.Unsupported {
-        return PathEvaluator.evaluate(expression, f, web);
+        return Expression.parse(expression).evaluate(f, web);
     }
 
     private static Map<String, Object> eval(StackFrame f, String expression) throws Exception {
@@ -269,26 +272,6 @@ final class EvaluateChecks {
     // -------------------------------------------------------------- rejection
 
     private static void rejection() {
-        test("evaluate: calls, operators and closures are refused by name", () -> {
-            StackFrame f = frame(null, locals("a", intValue(1), "b", intValue(2)));
-            String[][] table = {
-                {"foo()", "method calls are not supported"},
-                {"a.foo(1)", "method calls are not supported"},
-                {"new Foo()", "method calls are not supported"},
-                {"a+1", "operators are not supported"},
-                {"a + 1", "operators are not supported"},
-                {"a == b", "operators are not supported"},
-                {"a ? b : c", "operators are not supported"},
-                {"a?.b", "operators are not supported"},
-                {"a.b{", "closures are not supported"},
-                {"", "empty expression"},
-            };
-            for (String[] row : table) {
-                String got = fail(f, null, row[0]);
-                that(got.startsWith(row[1]), "'" + row[0] + "' -> " + got);
-            }
-        });
-
         test("evaluate: operator characters inside a quoted key are part of the key", () -> {
             ObjectReference params = hashMap(str("user-id"), str("7"), str("a/b"), str("slash"),
                     str("x?y"), str("q"), str("a+b"), str("plus"), str("a(b"), str("paren"),
@@ -306,15 +289,179 @@ final class EvaluateChecks {
             for (String[] row : ok) {
                 eq(row[1], String.valueOf(eval(f, row[0]).get("result")), row[0]);
             }
-            // The same characters outside quotes are still refused.
-            that(fail(f, null, "params['user-id'] + 1").startsWith("operators are not supported"),
-                    "an operator after a quoted key");
-            that(fail(f, null, "params.user-id").startsWith("operators are not supported"),
-                    "a bare dash");
+            // The same characters outside quotes are operators again.
+            eq("\"71\"", String.valueOf(eval(f, "params['user-id'] + 1").get("result")),
+                    "+ after a quoted key concatenates");
+            that(fail(f, null, "params.user-id").contains("no entry user"),
+                    "a bare dash is a minus: " + fail(f, null, "params.user-id"));
             that(fail(f, null, "foo('x')").startsWith("method calls are not supported"),
                     "a call whose argument is quoted");
             that(fail(f, null, "map['a(b'](").startsWith("method calls are not supported"),
                     "a call after a quoted key");
+            eq("empty expression", fail(f, null, "  "), "blank");
+        });
+    }
+
+    // ------------------------------------------------------------ expressions
+
+    private static BooleanValue bool(boolean v) {
+        return of(BooleanValue.class, String.valueOf(v), methods("type", type("boolean"), "value", v));
+    }
+
+    /** What the Watch / Debug Console shows for an expression. */
+    private static Map<String, Object> ex(StackFrame f, String expression) throws Exception {
+        return new Variables().describeResult(Expression.parse(expression).evaluate(f, null));
+    }
+
+    private static String result(StackFrame f, String expression) throws Exception {
+        return String.valueOf(ex(f, expression).get("result"));
+    }
+
+    /** The refusal text -- from parsing or from evaluating -- or "NO ERROR". */
+    private static String refused(StackFrame f, String expression) {
+        try {
+            Expression.parse(expression).evaluate(f, null);
+            return "NO ERROR";
+        } catch (PathEvaluator.Unsupported e) {
+            return e.getMessage();
+        }
+    }
+
+    private static StackFrame sample() {
+        ObjectReference o = obj("demo.O", fields("f", intValue(1)));
+        return frame(o, locals(
+                "a", intValue(100), "b", intValue(2), "s", str("hi"), "flag", bool(false),
+                "nothing", null, "o", o, "other", obj("demo.O", fields("f", intValue(1))),
+                "list", arrayList(str("a"), str("b")), "empty", arrayList(),
+                "arr", array("int[]", intValue(10), intValue(20), intValue(30)),
+                "names", hashMap(str("k"), str("v"), str("other"), intValue(2))));
+    }
+
+    private static void expressions() {
+        test("expression: arithmetic follows Groovy precedence and number types", () -> {
+            StackFrame f = sample();
+            eq("101", result(f, "a + 1"), "a + 1");
+            eq("java.lang.Integer", ex(f, "a + 1").get("type"), "int + int is an Integer");
+            eq(0, ex(f, "a + 1").get("variablesReference"), "a computed value does not expand");
+            eq("94", result(f, "a - b * 3"), "* before -");
+            eq("294", result(f, "(a - b) * 3"), "parentheses");
+            eq("12.5", result(f, "a / 8"), "/ on integers is a BigDecimal, as in Groovy");
+            eq("java.math.BigDecimal", ex(f, "a / 8").get("type"), "division type");
+            eq("2", result(f, "a % 7"), "%");
+            eq("-100", result(f, "-a"), "unary minus");
+            eq("0.3", result(f, "0.1 + 0.2"), "decimal literals are BigDecimal, not double");
+        });
+
+        test("expression: strings concatenate, and length / size / isEmpty read the value", () -> {
+            StackFrame f = sample();
+            eq("\"hi there\"", result(f, "s + ' there'"), "concat");
+            eq("\"hi1\"", result(f, "s + 1"), "concat a number");
+            eq("2", result(f, "s.length()"), "length()");
+            eq("2", result(f, "s.size()"), "size()");
+            eq("false", result(f, "s.isEmpty()"), "isEmpty()");
+            eq("\"it's\"", result(f, "\"it's\""), "a quote inside the other quotes");
+            eq("\"a\tb\"", result(f, "'a\\tb'"), "escapes");
+        });
+
+        test("expression: comparisons, && || ! and short-circuiting", () -> {
+            StackFrame f = sample();
+            eq("true", result(f, "a > 3 && b == 2"), "&&");
+            eq("false", result(f, "a < 3 || b != 2"), "||");
+            eq("false", result(f, "!(a > 3)"), "!");
+            eq("true", result(f, "flag == false"), "boolean local");
+            eq("true", result(f, "s == 'hi'"), "string equality is by value");
+            eq("true", result(f, "a >= 100.0"), "int against decimal");
+            eq("false", result(f, "nothing != null && nothing.x > 1"), "&& does not read the right side");
+            eq("true", result(f, "nothing == null || nothing.x"), "|| does not read the right side");
+            eq("true", result(f, "o == o"), "the same object");
+        });
+
+        test("expression: ternary, Elvis and safe navigation", () -> {
+            StackFrame f = sample();
+            eq("\"big\"", result(f, "a > 3 ? 'big' : 'small'"), "ternary");
+            eq("\"dflt\"", result(f, "nothing ?: 'dflt'"), "Elvis on null");
+            eq("\"hi\"", result(f, "s ?: 'dflt'"), "Elvis on a value");
+            eq("null", result(f, "nothing?.x"), "?. on null");
+            eq("1", result(f, "o?.f"), "?. on an object");
+            eq("2", result(f, "empty ? 1 : 2"), "an empty list is false");
+            eq("1", result(f, "o ? 1 : 2"), "an ordinary object is true");
+            eq("\"yes\"", result(f, "'' ?: 'yes'"), "an empty string is false");
+            eq("\"yes\"", result(f, "0 ?: 'yes'"), "zero is false");
+        });
+
+        test("expression: collections -- size, isEmpty, truth, negative and computed indexes", () -> {
+            StackFrame f = sample();
+            eq("2", result(f, "list.size()"), "ArrayList.size()");
+            eq("false", result(f, "list.isEmpty()"), "isEmpty()");
+            eq("true", result(f, "empty.isEmpty()"), "empty isEmpty()");
+            eq("false", result(f, "!list"), "a non-empty list is true");
+            eq("\"b\"", result(f, "list[-1]"), "negative index");
+            eq("3", result(f, "arr.length"), "array length");
+            eq("3", result(f, "arr.size()"), "array size()");
+            eq("30", result(f, "arr[b]"), "computed index");
+            eq("2", result(f, "names.size()"), "HashMap.size()");
+            eq("true", result(f, "names['k'] == 'v'"), "map value compared");
+        });
+
+        test("expression: a plain path still returns the target's own value", () -> {
+            StackFrame f = sample();
+            eq("int", ex(f, "a").get("type"), "a stays an int, as in the pane");
+            that(((Number) ex(f, "list").get("variablesReference")).intValue() > 0,
+                    "an object result still expands");
+            eq("1", result(f, "(o).f"), "a parenthesised path");
+        });
+
+        test("expression: what would need code run in the application is refused by name", () -> {
+            StackFrame f = sample();
+            String[][] table = {
+                {"foo()", "method calls are not supported"},
+                {"list.get(0)", "method calls are not supported"},
+                {"o.toString()", "method calls are not supported"},
+                {"s.length(1)", "method calls are not supported"},
+                {"new Foo()", "method calls are not supported"},
+                {"list.find { it }", "closures are not supported"},
+                {"a.b{", "closures are not supported"},
+                {"a = 3", "assignment is not supported"},
+                {"a += 3", "assignment is not supported"},
+                {"a << 1", "operators are not supported"},
+                {"a in list", "operators are not supported"},
+                {"a as String", "operators are not supported"},
+                {"1..3", "operators are not supported"},
+                {"\"${a}\"", "string interpolation is not supported"},
+                {"o == other", "cannot compare"},
+                {"o + 1", "cannot add"},
+                {"o > 1", "cannot compare"},
+                {"a +", "unexpected end"},
+                {"(a", "missing )"},
+                {"a b", "unexpected b"},
+                {"", "empty expression"},
+            };
+            for (String[] row : table) {
+                String got = refused(f, row[0]);
+                that(got.startsWith(row[1]), "'" + row[0] + "' -> " + got);
+            }
+        });
+
+        test("expression: syntax errors are found by parse, before any frame exists", () -> {
+            for (String bad : new String[] {"a +", "(a", "a = 1", "x.find { it }"}) {
+                try {
+                    Expression.parse(bad);
+                    throw new AssertionError("parse accepted " + bad);
+                } catch (PathEvaluator.Unsupported expected) {
+                    // the condition box can say so when the breakpoint is set
+                }
+            }
+        });
+
+        test("expression: test() is Groovy truth, for breakpoint conditions", () -> {
+            StackFrame f = sample();
+            eq(true, Expression.parse("a > 3 && b == 2").test(f, null), "true condition");
+            eq(false, Expression.parse("empty").test(f, null), "empty list");
+            eq(true, Expression.parse("s").test(f, null), "non-empty string");
+        });
+
+        test("expression: read-only -- no fake saw an invoke*/newInstance call", () -> {
+            eq(0, Fakes.INVOCATIONS.size(), "invocations: " + Fakes.INVOCATIONS);
         });
     }
 }
