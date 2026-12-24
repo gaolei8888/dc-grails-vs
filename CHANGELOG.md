@@ -1,5 +1,22 @@
 # Change Log
 
+## Unreleased
+
+### Fixed
+
+- **Step Into enters the remaining calls on a line.** On `outer(inner(x))` it entered
+  `inner`, and after `inner` returned it went to the next line without entering
+  `outer`. It now visits `inner`, then `outer`, then the next line; the same for
+  `a(b(c(x)))` and `x.foo().bar()`. Inside a `.each` closure it still stops for the
+  first iteration only.
+- **Step Into from a GSP reaches the project's tag libraries and templates.** The
+  tag's attributes are evaluated first, so it takes a second press.
+- **Step Out no longer stops at places left over from a step that a breakpoint
+  interrupted.**
+
+Step Over and Step Out do not enter calls: Step Over out of `inner` goes to the next
+line, not into `outer`.
+
 ## 0.1.32 (pre-release) — 2026-11-08
 
 ### Changed — read this before upgrading

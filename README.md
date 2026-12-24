@@ -443,10 +443,13 @@ environment overrides and test coverage.
 
 ## Known issues
 
-- **Step Into acts like Step Over once an inner call has returned.** On
-  `outer(inner(x))` it enters `inner` but not `outer`, and from a GSP it does not
-  reach a tag library or a template. Put a breakpoint inside the method, tag or
-  template you want to stop in.
+- **Step Into on a GSP tag takes more than one press.** The tag's attributes are
+  evaluated first, in a closure on the same line; the next Step Into enters the tag
+  library or the template. With a breakpoint on the page's first dynamic line, the
+  first stops are outside `<body>`, so it takes a few more.
+- **0.1.32 and earlier: Step Into acts like Step Over once an inner call has
+  returned.** On `outer(inner(x))` it enters `inner` but not `outer`, and from a GSP
+  it does not reach a tag library or a template. Fixed after 0.1.32.
 - **Step Into past the end of a GSP can stop in library code without source**
   (`io.micrometer`, `org.sitemesh`, `org.apache.grails`). Press Continue.
 - **With Caught Exceptions on, an exception that escapes an action stops three

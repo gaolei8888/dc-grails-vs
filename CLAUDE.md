@@ -240,7 +240,7 @@ Grails 7.2.3 与 8.0.0 在每个用例里的 file:line 序列**完全一致**,�
 - **只用脚本驱动的客户端**:S1–S10 单步与上一节(0.1.31 的代码)相同(S6 / S7 只在 8.1.1 上);taglib 里的断点,以及从 taglib
   step out 回到页面。
 - **GSP 行号**:带注释与 scriptlet 的页面在 7.2.5 上漏停(上游 #17180),8.1.1 全对,与上一节一致。
-- **发现三个缺陷**,都没修,见「未修」开头三条。两个 Grails 版本上一样,所以不是升级带来的;多半早于 0.1.32,但**没有在旧版本上测过**。
+- **发现三个缺陷**:Step Into 那条同日已修(未发布),另外两条没修,见「未修」开头三条。两个 Grails 版本上一样,所以不是升级带来的;多半早于 0.1.32,但**没有在旧版本上测过**。
 - **是行为,不是缺陷**:只开 Uncaught 时,action 抛异常返回 500 也不停,因为 Grails 自己捕获了它;在 JDK / Groovy 运行时内部抛出的异常,
   停在 controller 那一行,不是 service 那一行。
 - **没验**:UI 里的鼠标悬停、在 Debug Console / Watch 里打字、双击改值(前两项 2026-11-08 在 8.0.0 上验过)、这两个版本上的 MCP 入口、
@@ -465,8 +465,8 @@ map 条目多一个 `keyType`(DAP variable 的额外字段,MCP `variables` 透�
 
 **前两条都只用脚本驱动的 DAP 客户端在 Grails 7.2.3 与 8.0.0(JDK 21)上验过,没在 VSCode UI 里跑过。
 证据日志在会话 scratchpad,是临时文件。`server/` 现在有无依赖的 `verifyProtocol` 检查
-(见「开发」),已覆盖 juli 排除与逐变量跳过这两个回归的守卫。**仍未覆盖**:`stepOut`(`stepIn` 只测了 `continued` 的顺序)、
-异常断点、class-prepare 晚绑定路径;闭包 bci 1 的真实 Groovy 情形在检查里只是代理模拟;
+(见「开发」),已覆盖 juli 排除与逐变量跳过这两个回归的守卫。**当时未覆盖**:`stepOut`(`stepIn` 只测了 `continued` 的顺序)、
+异常断点、class-prepare 晚绑定路径(后来都补上了:2026-10-25 的三个 e2e,2026-12-23 的 `StepChecks`);闭包 bci 1 的真实 Groovy 情形在检查里只是代理模拟;
 Grails 的 S1–S10 矩阵是 scratchpad 里手动的 harness,不在 `build` 里。**
 
 1. ~~**冷 JVM 下 `stepIn` 跳过闭包**~~ —— 全新 JVM 的第一个请求里,在 `.each` 行 `stepIn` 不进闭包,
@@ -680,10 +680,15 @@ Grails 项目上验过,但同样没有从 VSCode UI 走过一遍。
 
 ### 未修
 
-- **Step Into 在内层调用返回后变成 Step Over**(2026-12-23,0.1.32,7.2.5 与 8.1.1 相同)—— `outer(inner(x))` 上 F11 进 `inner`,
-  之后再也进不了 `outer`;GSP 上 F11 到不了 taglib 或模板,因为标签属性先在一个闭包里求值。**原因**:`DebugSession.onAssistExit`
-  清掉这次单步的请求(`clearStepAssist`),只在调用方重新装行断点(`armLineStepOnCaller`),不再装「进入」用的请求。
-  **绕法**:在被调方法里下断点。
+- ~~**Step Into 在内层调用返回后变成 Step Over**~~ —— **已修(2026-12-23,未发布;0.1.32 及以前仍有)**。**原因(trace 证实)**:
+  `onAssistExit` 清掉这次单步的请求,只在调用方重装行断点;`inner` 退出时「进入」请求从 1 条变 0 条,`outer` 的进入没有任何事件。
+  **修法**:`armEntriesAfterCall` 在调用方那条调用指令的**下一条指令**上放一个一次性断点,调用真正返回后(`onCallReturned`)才重装
+  「进入」请求;这两步失败时在 Debug Console 打一行 `step into: cannot ...`,单步退回停下一行。**别改成 inner 一退出就重装**:试过,`.each` 会每次迭代都停。只对 Step Into 生效;F10 从 `inner` 出来停下一行,不进 `outer`。
+  `onStep` 开头先清旧请求,否则被断点打断的 Step Into 会让随后的 Step Out 进入 `outer`。GSP:过滤器放宽到同一 views 根下的所有页面
+  (`GspSource.pagesPattern`),页面类只认 `run` / `doCall`(`<clinit>`、`init()` 有行号但不是页面的行)。
+  **验证**:`verifyProtocol` 116 过(新增 `StepChecks`,同一份源码按 Java、Groovy 4、Groovy 5 各跑一遍);7.2.5 与 8.1.1 上
+  `outer(inner(x))` 停 `46 13 14 63 64 47`,taglib 与模板都能进,S1–S10 与修前逐行相同;隔离的真实 VS Code 窗口里真实按键 F11 也验过。
+  **仍需多按几次**:标签属性先在同一行的闭包里求值;断点在页面第一个动态行时,先停在 `<body>` 闭包外的 `run()`。
 - **在 GSP 末尾继续 F11 会停进没有源码的库代码**(同上)—— 自动续步的 500 次(`MAX_AUTOMATIC_RESTEPS`)用完之后,停在
   `io.micrometer`、`org.sitemesh`、`org.apache.grails` 里。
 - **开 Caught Exceptions 时,一个逃出 action 的异常停三次**(同上)—— 最后一次在 controller 的第 0 行(生成的包装方法,没有行号表)。
@@ -721,7 +726,7 @@ npm run build:server   # 必须:构建 dist/groovy-dap.jar,否则调试 adapter 
 pnpm test              # Node 单元测试(37 项,2026-10-26 加了表达式求值设置 6 项、项目识别 8 项;含 mock vscode 的兼容别名 8 项;其中 GSP 的 5 项要 VSCODE_BUILTIN_EXTENSIONS=<VS Code>/Contents/Resources/app/extensions)
 pnpm test:editor       # 独立 Grails 靶子 + 隔离 VS Code + Playwright(playwright-core 只在这里用,devDependency,不随 vsix 发布)
 pnpm lint              # 0 error / 12 warning(都是 extension.js 里没用的 `err`)
-(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(76 项,其中 10 项要 Groovy jar:取 Gradle 缓存或 `GROOVY_JARS`,找不到就报 skip;2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e,2026-10-26 加了 configurationDone 竞态的回归检查与表达式求值 E1 的检查);`./gradlew build` 也会跑
+(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(116 项,其中 36 项要 Groovy jar:取 Gradle 缓存或 `GROOVY_JARS`,找不到就报 skip;2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e,2026-10-26 加了 configurationDone 竞态的回归检查与表达式求值 E1 的检查);`./gradlew build` 也会跑
 ```
 
 装到真实 VSCode 里试(不是 F5 那个 Extension Development Host,两者是两份代码):

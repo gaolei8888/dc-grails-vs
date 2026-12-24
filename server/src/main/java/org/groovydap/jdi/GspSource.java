@@ -114,6 +114,19 @@ public final class GspSource {
     }
 
     /**
+     * A class pattern for every page under the same views directory as this one,
+     * templates included. What precedes the page's own marker in its class name is
+     * that directory, wherever the application runs (see {@link #relativeMarker}).
+     * The last occurrence, because a directory above it may be named like the page.
+     */
+    public static String pagesPattern(String className, Path page) {
+        String marker = relativeMarker(page);
+        int at = marker == null ? -1
+                : className.toLowerCase(Locale.ROOT).lastIndexOf(marker.toLowerCase(Locale.ROOT));
+        return (at > 0 ? className.substring(0, at) : pageClassNameOf(className)) + "*";
+    }
+
+    /**
      * The generated-line to GSP-line mapping for a page, or null.
      *
      * <p>Found by walking the live {@code GroovyPageMetaInfo} objects. Two shapes

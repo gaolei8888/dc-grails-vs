@@ -22,6 +22,7 @@ import com.sun.jdi.Value;
 
 import org.groovydap.dap.DapTransport;
 import org.groovydap.dap.Json;
+import org.groovydap.jdi.GspSource;
 import org.groovydap.jdi.SourceRef;
 import org.groovydap.jdi.StopDeduper;
 import org.groovydap.jdi.Variables;
@@ -49,9 +50,27 @@ final class UnitChecks {
         json();
         transport();
         stepExcludes();
+        gspPages();
         sourceRef();
         stopDeduper();
         variables();
+    }
+
+    private static void gspPages() {
+        test("GspSource.pagesPattern: a page's class name gives a pattern for the templates beside it", () -> {
+            Path page = Path.of("/app/grails-app/views/book/show.gsp");
+            Path template = Path.of("/app/grails-app/views/shared/_row.gsp");
+            String fromSources = GspSource.pagesPattern(GspSource.classNameFor(page) + "$_run_closure2", page);
+            eq("_app_grails_app_views*", fromSources, "from the sources, stopped in a closure");
+            that(GspSource.classNameFor(template).startsWith(fromSources.replace("*", "")), "matches the template");
+            eq("ServletContext_resource___WEB_INF_grails_app_views*", GspSource.pagesPattern(
+                    "ServletContext_resource___WEB_INF_grails_app_views_book_show_gsp_", page), "from a war");
+            eq("_tmp_show_gsp*", GspSource.pagesPattern("_tmp_show_gsp$_run_closure1", Path.of("/tmp/show.gsp")),
+                    "not under a views directory: the page itself only");
+            Path index = Path.of("/w/shop_index_gsp/grails-app/views/index.gsp");
+            eq("_w_shop_index_gsp_grails_app_views*", GspSource.pagesPattern(GspSource.classNameFor(index), index),
+                    "a directory above named like the page");
+        });
     }
 
     // ------------------------------------------------------------------ Json

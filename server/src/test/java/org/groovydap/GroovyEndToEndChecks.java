@@ -84,7 +84,9 @@ final class GroovyEndToEndChecks {
             String version = jar.getValue().getFileName().toString().replace(".jar", "");
             Path dir;
             try {
-                dir = compile(jar.getValue());
+                String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+                dir = compile("GTarget.groovy", TARGET, java, "-cp", jar.getValue().toString(),
+                        "org.codehaus.groovy.tools.FileSystemCompiler");
             } catch (Exception e) {
                 test(version + ": compile the Groovy target", () -> {
                     throw e;
@@ -279,7 +281,7 @@ final class GroovyEndToEndChecks {
     // ------------------------------------------------------------- the target
 
     /** The newest jar of each Groovy major version available, keyed by major version. */
-    private static Map<Integer, Path> groovyJars() {
+    static Map<Integer, Path> groovyJars() {
         List<Path> candidates = new ArrayList<>();
         String configured = System.getenv("GROOVY_JARS");
         if (configured != null && !configured.isBlank()) {
@@ -331,22 +333,23 @@ final class GroovyEndToEndChecks {
         return 0;
     }
 
-    private static Path compile(Path jar) throws Exception {
+    /** Writes one source file into a new directory and compiles it there. */
+    static Path compile(String file, String[] lines, String... compiler) throws Exception {
         Path dir = Files.createTempDirectory("groovydap-groovy-e2e");
-        Path src = dir.resolve("GTarget.groovy");
-        Files.write(src, String.join("\n", TARGET).getBytes(StandardCharsets.UTF_8));
-        String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
-        Process p = new ProcessBuilder(java, "-cp", jar.toString(),
-                "org.codehaus.groovy.tools.FileSystemCompiler", "-d", dir.toString(), src.toString())
-                .redirectErrorStream(true).start();
+        Path src = dir.resolve(file);
+        Files.createDirectories(src.getParent());
+        Files.write(src, String.join("\n", lines).getBytes(StandardCharsets.UTF_8));
+        List<String> command = new ArrayList<>(List.of(compiler));
+        command.addAll(List.of("-d", dir.toString(), src.toString()));
+        Process p = new ProcessBuilder(command).redirectErrorStream(true).start();
         String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         if (!p.waitFor(120, TimeUnit.SECONDS) || p.exitValue() != 0) {
-            throw new AssertionError("groovyc failed: " + out);
+            throw new AssertionError("compiling " + file + " failed: " + out);
         }
         return dir;
     }
 
-    private static void delete(Path dir) {
+    static void delete(Path dir) {
         try (Stream<Path> walk = Files.walk(dir)) {
             walk.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
         } catch (IOException ignored) {

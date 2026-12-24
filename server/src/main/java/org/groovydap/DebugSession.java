@@ -114,6 +114,9 @@ public final class DebugSession {
     /** Guard against stepping forever through code the user cannot see. */
     private static final int MAX_AUTOMATIC_RESTEPS = 500;
 
+    /** Property on the assist breakpoint that marks a call returning; never a stop. */
+    private static final String CALL_RETURNED = "callReturned";
+
     private final DapChannel transport;
 
     private VirtualMachine vm;
@@ -756,6 +759,7 @@ public final class DebugSession {
             transport.sendError(request, "no such thread");
             return;
         }
+        clearStepAssist(thread); // an earlier step a breakpoint interrupted; step out arms nothing over it
         stepDepths.put(thread.uniqueID(), depth);
         stepOriginFrames.put(thread.uniqueID(), frameCountOf(thread));
         restepBudget.put(thread.uniqueID(), MAX_AUTOMATIC_RESTEPS);
@@ -880,36 +884,12 @@ public final class DebugSession {
      *     the caller should fall back to JDI stepping
      */
     private boolean armStepInto(ThreadReference thread) {
-        List<String> packages = new ArrayList<>(sources.packageFilters());
-        // A GSP compiles into a class in the default package, named after the
-        // page's path, so no package filter built from directory names can match
-        // it -- and without this, stepping into a tag body from a page never
-        // enters the closure the body compiled into.
-        String page = currentGspClass(thread);
-        if (page != null) {
-            packages.add(page + "*");
-        }
-        if (packages.isEmpty()) {
-            return false;
-        }
-        if (!armLineStep(thread)) {
-            return false;
-        }
         try {
-            // One request per pattern. JDI ANDs the filters on a request, so the
-            // patterns cannot share one: with a single package that went unnoticed,
-            // and the moment there were six -- one per directory under the source
-            // roots -- every class had to match all six and no method entry event
-            // was ever generated. Measured as a step into that produced nothing at
-            // all, anywhere, not only in a GSP.
-            for (String pattern : packages) {
-                MethodEntryRequest entry = vm.eventRequestManager().createMethodEntryRequest();
-                entry.addThreadFilter(thread);
-                entry.addClassFilter(pattern);
-                entry.setSuspendPolicy(EventRequest.SUSPEND_ALL);
-                entry.enable();
-                assistFor(thread).add(entry);
+            List<String> packages = entryFilters(thread.frame(0).location());
+            if (packages.isEmpty() || !armLineStep(thread)) {
+                return false;
             }
+            armEntries(thread, packages);
             return true;
         } catch (Exception e) {
             clearStepAssist(thread);
@@ -917,18 +897,103 @@ public final class DebugSession {
         }
     }
 
-    /** The page class of the frame this thread is stopped in, or null. */
-    private String currentGspClass(ThreadReference thread) {
-        try {
-            Location at = thread.frame(0).location();
-            Path file = sources.find(at);
-            if (file != null && GspSource.isGsp(file.toString())) {
-                return GspSource.pageClassNameOf(at.declaringType().name());
-            }
-        } catch (Exception e) {
-            // not stopped anywhere useful; no filter to add
+    /** The class patterns a step into from here may enter. */
+    private List<String> entryFilters(Location here) {
+        List<String> packages = new ArrayList<>(sources.packageFilters());
+        // A GSP compiles into a class in the default package, named after the
+        // page's path, so no package filter built from directory names can match
+        // it -- and without this, stepping into a tag body from a page never
+        // enters the closure the body compiled into. Every page of the views
+        // directory, because a template a tag renders is a page of its own.
+        Path file = sources.find(here);
+        if (file != null && GspSource.isGsp(file.toString())) {
+            packages.add(GspSource.pagesPattern(here.declaringType().name(), file));
         }
-        return null;
+        return packages;
+    }
+
+    /**
+     * A method of a page's class that is not the page: markup compiles into
+     * {@code run} and its closures' {@code doCall}. The static initialiser and
+     * {@code init} run first and have line numbers, but not ones the page has.
+     */
+    private boolean isGeneratedPageMethod(Location at) {
+        String method = at.method().name();
+        return !method.equals("run") && !method.equals("doCall")
+                && GspSource.isGsp(String.valueOf(sources.find(at)));
+    }
+
+    private void armEntries(ThreadReference thread, List<String> packages) {
+        // One request per pattern. JDI ANDs the filters on a request, so the
+        // patterns cannot share one: with a single package that went unnoticed,
+        // and the moment there were six -- one per directory under the source
+        // roots -- every class had to match all six and no method entry event
+        // was ever generated. Measured as a step into that produced nothing at
+        // all, anywhere, not only in a GSP.
+        for (String pattern : packages) {
+            MethodEntryRequest entry = vm.eventRequestManager().createMethodEntryRequest();
+            entry.addThreadFilter(thread);
+            entry.addClassFilter(pattern);
+            entry.setSuspendPolicy(EventRequest.SUSPEND_ALL);
+            entry.enable();
+            assistFor(thread).add(entry);
+        }
+    }
+
+    /**
+     * Continues a step into in the caller: once the call it came out of has
+     * returned, what is left of the line may be entered -- {@code outer} in
+     * {@code outer(inner(x))}.
+     *
+     * <p>Not before that. The method that exited may be a closure the call runs once
+     * per element, and entry requests armed now would stop in every later pass of an
+     * {@code each} (and cost an event for each). The breakpoint goes on the
+     * instruction after the call, which the frame reaches exactly when it returns.
+     */
+    private void armEntriesAfterCall(ThreadReference thread, Location call) {
+        try {
+            int at = (int) call.codeIndex();
+            int opcode = call.method().bytecodes()[at] & 0xff;
+            if (opcode < 0xb2 || opcode > 0xbb) {
+                return; // not getstatic..new, the instructions that run other code; never guess a length
+            }
+            int length = opcode == 0xb9 || opcode == 0xba ? 5 : 3; // invokeinterface, invokedynamic
+            Location after = call.method().locationOfCodeIndex(at + length);
+            if (after == null || displayLine(after) != displayLine(call)) {
+                return; // nothing left of the line; the next one has its breakpoint already
+            }
+            BreakpointRequest returned = vm.eventRequestManager().createBreakpointRequest(after);
+            returned.putProperty(CALL_RETURNED, Boolean.TRUE);
+            returned.addThreadFilter(thread);
+            returned.setSuspendPolicy(EventRequest.SUSPEND_ALL);
+            returned.enable();
+            assistFor(thread).add(returned);
+        } catch (RuntimeException e) {
+            // The lines are armed; without this the step stops at the next one.
+            log("step into: cannot follow the rest of the line: " + e);
+        }
+    }
+
+    /** @return whether this was the marker {@link #armEntriesAfterCall} sets, which is never a stop. */
+    private boolean onCallReturned(BreakpointEvent event) {
+        EventRequest request = event.request();
+        if (request.getProperty(CALL_RETURNED) == null) {
+            return false;
+        }
+        ThreadReference thread = event.thread();
+        // A recursive call reaches the same instruction in a deeper frame.
+        if (isAssist(thread, request)
+                && frameCountOf(thread) == assistOriginFrames.getOrDefault(thread.uniqueID(), 0)) {
+            assistFor(thread).remove(request);
+            delete(Set.of(request));
+            try {
+                armEntries(thread, entryFilters(event.location()));
+            } catch (RuntimeException e) {
+                // The lines are still armed.
+                log("step into: cannot enter the rest of the line: " + e);
+            }
+        }
+        return true;
     }
 
     /**
@@ -944,7 +1009,7 @@ public final class DebugSession {
             return null;
         }
         Location at = event.location();
-        if (at.lineNumber() < 0 || isOutsideProject(at)) {
+        if (at.lineNumber() < 0 || isOutsideProject(at) || isGeneratedPageMethod(at)) {
             return null; // a wrapper, or a class that only looks like the project's
         }
         clearStepAssist(thread);
@@ -1137,6 +1202,8 @@ public final class DebugSession {
             for (Event event : set) {
                 if (event instanceof ClassPrepareEvent) {
                     binder.onClassPrepare(((ClassPrepareEvent) event).referenceType());
+                } else if (event instanceof BreakpointEvent && onCallReturned((BreakpointEvent) event)) {
+                    // Bookkeeping. A user's breakpoint at the same place is in this set too.
                 } else if (event instanceof BreakpointEvent) {
                     // One set can carry several breakpoint events for the same
                     // location -- two requests on one line, which happens as soon
@@ -1364,6 +1431,9 @@ public final class DebugSession {
                     continue;
                 }
                 if (armLineStepAt(thread, at, frames.size() - i)) {
+                    if (stepDepths.getOrDefault(thread.uniqueID(), 0) == StepRequest.STEP_INTO) {
+                        armEntriesAfterCall(thread, at);
+                    }
                     return true;
                 }
             }
