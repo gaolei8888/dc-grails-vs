@@ -40,8 +40,8 @@ final class StepChecks {
         "        r = outer(java.util.stream.IntStream.range(1, 4).reduce(0, (s, i) -> {", // 11
         "            return s + inner(i); }));",                                // 12
         "",                                                                     // 13
-        "        System.out.println(\"calls done \" + r);",                     // 14
-        "    }",                                                                // 15
+        "        r = late(r);",                                                 // 14
+        "        System.out.println(\"calls done \" + r); }",                   // 15
         "    static int inner(int n) {",                                        // 16
         "        int a = n * 2;",                                               // 17
         "        return a + 1;",                                                // 18
@@ -58,6 +58,34 @@ final class StepChecks {
         "    int bar() {",                                                      // 29
         "        return 5;",                                                    // 30
         "    }",                                                                // 31
+        "    static int late(int n) {",                                         // 32
+        "        int b = last(n);",                                             // 33
+        "        return b;",                                                    // 34
+        "    }",                                                                // 35
+        "    static int last(int n) {",                                         // 36
+        "        int c = n;",                                                   // 37
+        "        return c;",                                                    // 38
+        "    }",                                                                // 39
+        "}",                                                                    // 40
+        // A second main: first() can only return while second() waits on line 56.
+        "class Pair {",                                                         // 41
+        "    static final java.util.concurrent.CountDownLatch GO = new java.util.concurrent.CountDownLatch(1);", // 42
+        "    static final java.util.concurrent.CountDownLatch END = new java.util.concurrent.CountDownLatch(1);", // 43
+        "    public static void main(String[] args) throws Exception {",        // 44
+        "        System.out.println(\"calls ready\"); System.in.read();",       // 45
+        "        int r = first();",                                             // 46
+        "        END.countDown(); System.out.println(\"calls done 115\"); }",   // 47
+        "    static int first() throws Exception {",                            // 48
+        "        int n = 1;",                                                   // 49
+        "        new Thread(() -> { second(); }).start();",                     // 50
+        "        GO.await();",                                                  // 51
+        "        return n;",                                                    // 52
+        "    }",                                                                // 53
+        "    static void second() {",                                           // 54
+        "        int a = 1;",                                                   // 55
+        "        try { GO.countDown(); END.await(); } catch (InterruptedException e) { a = 3; }", // 56
+        "        a = 2;",                                                       // 57
+        "    }",                                                                // 58
         "}",
     };
     private static final String DONE = "calls done 115";
@@ -88,7 +116,8 @@ final class StepChecks {
             return;
         }
         try {
-            checks(v, new Steps(dir[0], file, dir[0] + libraries));
+            checks(v, new Steps(dir[0], file, dir[0] + libraries, "demo.Calls"));
+            twoThreads(v, new Steps(dir[0], file, dir[0] + libraries, "demo.Pair"));
         } finally {
             GroovyEndToEndChecks.delete(dir[0]);
         }
@@ -125,6 +154,18 @@ final class StepChecks {
                         "stepIn", "stepIn", "stepOut", "stepOut", "stepOut"), "lines"));
         test(v + ": a breakpoint in outer still stops a next out of inner", () ->
                 eq(List.of(17, 18, 24), on.lines(new int[] {7, 24}, "stepIn", "next", "next"), "lines"));
+
+        // The breakpoint on 37 interrupts the step out of late; line 14 is where that step would end.
+        test(v + ": next after an interrupted stepOut does not stop where that stepOut would have", () ->
+                eq(List.of(37, 38, 34, 15), on.lines(new int[] {33, 37},
+                        "stepOut", "next", "next", "next"), "lines"));
+        test(v + ": continue after an interrupted stepOut runs to the next breakpoint", () ->
+                eq(List.of(37, 15), on.lines(new int[] {33, 37, 15}, "stepOut", "continue"), "lines"));
+    }
+
+    private static void twoThreads(String v, Steps on) {
+        test(v + ": next on one thread leaves another thread's stepOut to finish", () ->
+                eq(List.of(55, 56, 46), on.lines(new int[] {49, 55}, "stepOut", "next", "next"), "lines"));
     }
 
     private static String[] repeat(String command, int times) {
@@ -136,20 +177,22 @@ final class StepChecks {
         private final Path dir;
         private final String file;
         private final String classpath;
+        private final String mainClass;
 
-        Steps(Path dir, String file, String classpath) {
+        Steps(Path dir, String file, String classpath, String mainClass) {
             this.dir = dir;
             this.file = file;
             this.classpath = classpath;
+            this.mainClass = mainClass;
         }
 
         List<Integer> line(int breakpoint, String... commands) throws Exception {
             return lines(new int[] {breakpoint}, commands);
         }
 
-        /** The line stopped on after each command, from a stop on the first breakpoint. */
+        /** The line stopped on after each command, from a stop on the first breakpoint; each command is for the thread that stopped. */
         List<Integer> lines(int[] breakpoints, String... commands) throws Exception {
-            try (EndToEndChecks.Target target = new EndToEndChecks.Target(classpath, "demo.Calls")) {
+            try (EndToEndChecks.Target target = new EndToEndChecks.Target(classpath, mainClass)) {
                 EndToEndChecks.Session s = new EndToEndChecks.Session();
                 try {
                     s.attachOnly(target, dir);
@@ -162,7 +205,7 @@ final class StepChecks {
                     for (String command : commands) {
                         int mark = s.channel.mark();
                         body(s.channel.request(command, map("threadId", threadId)));
-                        s.channel.awaitEvent("stopped", 20_000);
+                        threadId = intOf(((Map<?, ?>) s.channel.awaitEvent("stopped", 20_000).get("body")).get("threadId"));
                         List<String> order = s.channel.since(mark);
                         order.removeIf(m -> m.equals("event:output") || m.equals("event:breakpoint")); // late binding
                         eq(Arrays.asList("response:" + command, "event:continued", "event:stopped"),

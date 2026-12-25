@@ -240,7 +240,7 @@ Grails 7.2.3 与 8.0.0 在每个用例里的 file:line 序列**完全一致**,�
 - **只用脚本驱动的客户端**:S1–S10 单步与上一节(0.1.31 的代码)相同(S6 / S7 只在 8.1.1 上);taglib 里的断点,以及从 taglib
   step out 回到页面。
 - **GSP 行号**:带注释与 scriptlet 的页面在 7.2.5 上漏停(上游 #17180),8.1.1 全对,与上一节一致。
-- **发现三个缺陷**:Step Into 那条同日已修(未发布),另外两条没修,见「未修」开头三条。两个 Grails 版本上一样,所以不是升级带来的;多半早于 0.1.32,但**没有在旧版本上测过**。
+- **发现三个缺陷**:Step Into 那条同日已修(未发布),另外两条没修,见「未修」开头几条。两个 Grails 版本上一样,所以不是升级带来的;多半早于 0.1.32,但**没有在旧版本上测过**。
 - **是行为,不是缺陷**:只开 Uncaught 时,action 抛异常返回 500 也不停,因为 Grails 自己捕获了它;在 JDK / Groovy 运行时内部抛出的异常,
   停在 controller 那一行,不是 service 那一行。
 - **没验**:UI 里的鼠标悬停、在 Debug Console / Watch 里打字、双击改值(前两项 2026-11-08 在 8.0.0 上验过)、这两个版本上的 MCP 入口、
@@ -689,6 +689,10 @@ Grails 项目上验过,但同样没有从 VSCode UI 走过一遍。
   **验证**:`verifyProtocol` 116 过(新增 `StepChecks`,同一份源码按 Java、Groovy 4、Groovy 5 各跑一遍);7.2.5 与 8.1.1 上
   `outer(inner(x))` 停 `46 13 14 63 64 47`,taglib 与模板都能进,S1–S10 与修前逐行相同;隔离的真实 VS Code 窗口里真实按键 F11 也验过。
   **仍需多按几次**:标签属性先在同一行的闭包里求值;断点在页面第一个动态行时,先停在 `<body>` 闭包外的 `run()`。
+- ~~**被断点打断的 Step Out 之后还会多停一次**~~ —— **已修(2026-12-24,未发布;0.1.32 及以前仍有)**。**原因**:Step Out 走 JDI 的
+  `StepRequest`,`clearStepAssist` 只删断点拼出来的那些请求,不删它;之后按 F10 或 Continue,旧的 Step Out 完成时多停一次。
+  **修法**:`onStep` 删**本线程**的 `StepRequest`,`onContinue` 删所有线程的。**别在 `onStep` 里全删**:单步也恢复所有线程,别的线程上
+  没走完的 Step Out 应当照常停下(`StepChecks` 有双线程检查)。
 - **在 GSP 末尾继续 F11 会停进没有源码的库代码**(同上)—— 自动续步的 500 次(`MAX_AUTOMATIC_RESTEPS`)用完之后,停在
   `io.micrometer`、`org.sitemesh`、`org.apache.grails` 里。
 - **开 Caught Exceptions 时,一个逃出 action 的异常停三次**(同上)—— 最后一次在 controller 的第 0 行(生成的包装方法,没有行号表)。
@@ -726,7 +730,7 @@ npm run build:server   # 必须:构建 dist/groovy-dap.jar,否则调试 adapter 
 pnpm test              # Node 单元测试(37 项,2026-10-26 加了表达式求值设置 6 项、项目识别 8 项;含 mock vscode 的兼容别名 8 项;其中 GSP 的 5 项要 VSCODE_BUILTIN_EXTENSIONS=<VS Code>/Contents/Resources/app/extensions)
 pnpm test:editor       # 独立 Grails 靶子 + 隔离 VS Code + Playwright(playwright-core 只在这里用,devDependency,不随 vsix 发布)
 pnpm lint              # 0 error / 12 warning(都是 extension.js 里没用的 `err`)
-(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(116 项,其中 36 项要 Groovy jar:取 Gradle 缓存或 `GROOVY_JARS`,找不到就报 skip;2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e,2026-10-26 加了 configurationDone 竞态的回归检查与表达式求值 E1 的检查);`./gradlew build` 也会跑
+(cd server && ./gradlew verifyProtocol)   # server/ 的无依赖检查(125 项,其中 42 项要 Groovy jar:取 Gradle 缓存或 `GROOVY_JARS`,找不到就报 skip;2026-10-25 加了 stepOut、捕获异常断点 + exceptionInfo、类晚加载的断点绑定三个 e2e,2026-10-26 加了 configurationDone 竞态的回归检查与表达式求值 E1 的检查);`./gradlew build` 也会跑
 ```
 
 装到真实 VSCode 里试(不是 F5 那个 Extension Development Host,两者是两份代码):

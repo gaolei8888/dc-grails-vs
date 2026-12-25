@@ -13,6 +13,9 @@
   tag's attributes are evaluated first, so it takes a second press.
 - **Step Out no longer stops at places left over from a step that a breakpoint
   interrupted.**
+- **An interrupted Step Out no longer causes a stop later.** When a breakpoint stopped
+  the program before a Step Out had finished, the next Step Over, Step Into or Continue
+  could still stop where that Step Out would have ended.
 
 Step Over and Step Out do not enter calls: Step Over out of `inner` goes to the next
 line, not into `outer`.

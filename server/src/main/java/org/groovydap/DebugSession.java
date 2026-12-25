@@ -51,6 +51,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -759,7 +760,10 @@ public final class DebugSession {
             transport.sendError(request, "no such thread");
             return;
         }
-        clearStepAssist(thread); // an earlier step a breakpoint interrupted; step out arms nothing over it
+        // An earlier step a breakpoint interrupted. This thread's only: the others resume
+        // too, and a step pending on one of them is still wanted.
+        clearStepAssist(thread);
+        deleteStepRequest(thread);
         stepDepths.put(thread.uniqueID(), depth);
         stepOriginFrames.put(thread.uniqueID(), frameCountOf(thread));
         restepBudget.put(thread.uniqueID(), MAX_AUTOMATIC_RESTEPS);
@@ -1040,15 +1044,24 @@ public final class DebugSession {
         delete(stepAssist.remove(thread.uniqueID()));
     }
 
-    /** Everything armed, for a continue: it resumes every thread, not just one. */
+    /** Everything armed, step requests too, for a continue: it resumes every thread, not just one. */
     private void clearAllStepAssist() {
         assistOriginFrames.clear();
         for (Long id : new ArrayList<>(stepAssist.keySet())) {
             delete(stepAssist.remove(id));
         }
+        if (vm != null) {
+            delete(new ArrayList<>(vm.eventRequestManager().stepRequests()));
+        }
     }
 
-    private void delete(Set<EventRequest> requests) {
+    private void deleteStepRequest(ThreadReference thread) {
+        List<StepRequest> steps = new ArrayList<>(vm.eventRequestManager().stepRequests());
+        steps.removeIf(step -> !step.thread().equals(thread));
+        delete(steps);
+    }
+
+    private void delete(Collection<? extends EventRequest> requests) {
         if (requests == null || requests.isEmpty()) {
             return;
         }
@@ -1063,12 +1076,7 @@ public final class DebugSession {
     }
 
     private void requestStep(ThreadReference thread, int depth) {
-        // One step request at a time per thread: JDI rejects a second one.
-        for (StepRequest existing : new ArrayList<>(vm.eventRequestManager().stepRequests())) {
-            if (existing.thread().equals(thread)) {
-                vm.eventRequestManager().deleteEventRequest(existing);
-            }
-        }
+        deleteStepRequest(thread); // one at a time per thread: JDI rejects a second one
         StepRequest step = vm.eventRequestManager()
                 .createStepRequest(thread, StepRequest.STEP_LINE, depth);
 
